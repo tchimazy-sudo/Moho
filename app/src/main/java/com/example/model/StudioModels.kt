@@ -184,6 +184,14 @@ data class BoneItem(
     val boundLayerId: String? = null
 )
 
+enum class BoneSwitchTarget(val label: String) {
+    NONE("Morph Only"),
+    ACTION("Action Switch"),
+    MOUTH_SYNC("Mouth Sync"),
+    EYE("Eye Switch"),
+    SWITCH_LAYER("Switch Layer")
+}
+
 data class SmartBoneAction(
     val id: String,
     val name: String,
@@ -191,7 +199,10 @@ data class SmartBoneAction(
     val minAngleDeg: Float = -45f,
     val maxAngleDeg: Float = 90f,
     val currentValue: Float = 0f,
-    val targetDescription: String = "Point Morph + Mouth Shape"
+    val targetDescription: String = "Point Morph + Mouth Shape",
+    val switchTarget: BoneSwitchTarget = BoneSwitchTarget.NONE,
+    val targetLayerId: String? = null,
+    val switchStates: List<String> = emptyList()
 )
 
 data class StudioAction(
@@ -302,7 +313,9 @@ data class StudioScene(
     val fps: Int = 24,
     val stageWidth: Int = 1920,
     val stageHeight: Int = 1080,
+    val startFrame: Int = 0,
     val totalFrames: Int = 120,
+    val infiniteExtend: Boolean = false,
     val templateId: String = "hero_rig",
     val layers: List<StudioLayer> = emptyList(),
     val bones: List<BoneItem> = emptyList(),

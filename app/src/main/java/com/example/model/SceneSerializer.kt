@@ -13,7 +13,9 @@ object SceneSerializer {
         root.put("fps", scene.fps)
         root.put("stageWidth", scene.stageWidth)
         root.put("stageHeight", scene.stageHeight)
+        root.put("startFrame", scene.startFrame)
         root.put("totalFrames", scene.totalFrames)
+        root.put("infiniteExtend", scene.infiniteExtend)
         root.put("templateId", scene.templateId)
 
         val layersArr = JSONArray()
@@ -136,6 +138,11 @@ object SceneSerializer {
             sbObj.put("maxAngleDeg", sb.maxAngleDeg.toDouble())
             sbObj.put("currentValue", sb.currentValue.toDouble())
             sbObj.put("targetDescription", sb.targetDescription)
+            sbObj.put("switchTarget", sb.switchTarget.name)
+            if (sb.targetLayerId != null) sbObj.put("targetLayerId", sb.targetLayerId)
+            val statesArr = JSONArray()
+            sb.switchStates.forEach { statesArr.put(it) }
+            sbObj.put("switchStates", statesArr)
             sbArr.put(sbObj)
         }
         root.put("smartBones", sbArr)
@@ -359,6 +366,11 @@ object SceneSerializer {
             val sbArr = root.optJSONArray("smartBones") ?: JSONArray()
             for (i in 0 until sbArr.length()) {
                 val sb = sbArr.getJSONObject(i)
+                val swTarget = enumValues<BoneSwitchTarget>()
+                    .firstOrNull { it.name == sb.optString("switchTarget") } ?: BoneSwitchTarget.NONE
+                val states = mutableListOf<String>()
+                val stArr = sb.optJSONArray("switchStates") ?: JSONArray()
+                for (j in 0 until stArr.length()) states.add(stArr.getString(j))
                 smartBones.add(
                     SmartBoneAction(
                         id = sb.optString("id", UUID.randomUUID().toString()),
@@ -367,7 +379,10 @@ object SceneSerializer {
                         minAngleDeg = sb.optDouble("minAngleDeg", -45.0).toFloat(),
                         maxAngleDeg = sb.optDouble("maxAngleDeg", 90.0).toFloat(),
                         currentValue = sb.optDouble("currentValue", 0.0).toFloat(),
-                        targetDescription = sb.optString("targetDescription", "Point Morph + Mouth Shape")
+                        targetDescription = sb.optString("targetDescription", "Point Morph + Mouth Shape"),
+                        switchTarget = swTarget,
+                        targetLayerId = if (sb.has("targetLayerId")) sb.optString("targetLayerId") else null,
+                        switchStates = states
                     )
                 )
             }
@@ -467,7 +482,9 @@ object SceneSerializer {
                 fps = root.optInt("fps", 24),
                 stageWidth = root.optInt("stageWidth", 1920),
                 stageHeight = root.optInt("stageHeight", 1080),
-                totalFrames = root.optInt("totalFrames", 120),
+                startFrame = root.optInt("startFrame", 0).coerceAtLeast(0),
+                totalFrames = root.optInt("totalFrames", 120).coerceAtLeast(root.optInt("startFrame", 0).coerceAtLeast(0) + 1),
+                infiniteExtend = root.optBoolean("infiniteExtend", false),
                 templateId = root.optString("templateId", "hero_rig"),
                 layers = layers,
                 bones = bones,
@@ -611,6 +628,15 @@ object SceneSerializer {
                 )
             ),
             StudioLayer(
+                id = "layer_eye_sw",
+                name = "Eye Switch",
+                type = LayerType.SWITCH,
+                parentGroupId = charGroupId,
+                zDepth = 0.72f,
+                switchOptions = listOf("Open", "Half", "Blink", "Wide", "Wink_L", "Happy", "Angry"),
+                activeSwitchOption = "Open"
+            ),
+            StudioLayer(
                 id = "layer_mouth_sw",
                 name = "Mouth Switch (LipSync)",
                 type = LayerType.SWITCH,
@@ -697,10 +723,48 @@ object SceneSerializer {
             BoneItem("bone_arm_r", "Arm_R", "bone_spine", 885f, 465f, 120f, 155f, 1.0f),
             BoneItem("bone_leg_l", "Leg_L", "bone_root", 928f, 650f, 115f, 92f, 1.0f, boundLayerId = "layer_legs"),
             BoneItem("bone_knee_l", "Knee_L", "bone_leg_l", 925f, 765f, 105f, 90f, 0.9f, constraintEnabled = true, minAngleDeg = 0f, maxAngleDeg = 140f),
-            BoneItem("bone_leg_r", "Leg_R", "bone_root", 992f, 650f, 115f, 88f, 1.0f)
+            BoneItem("bone_leg_r", "Leg_R", "bone_root", 992f, 650f, 115f, 88f, 1.0f),
+            BoneItem("bone_sw_action", "SW_Action", null, 1380f, 270f, 110f, 0f, 1.0f, constraintEnabled = true, minAngleDeg = 0f, maxAngleDeg = 180f),
+            BoneItem("bone_sw_mouth", "SW_Mouth", null, 1380f, 440f, 110f, 0f, 1.0f, constraintEnabled = true, minAngleDeg = 0f, maxAngleDeg = 180f),
+            BoneItem("bone_sw_eye", "SW_Eye", null, 1380f, 610f, 110f, 0f, 1.0f, constraintEnabled = true, minAngleDeg = 0f, maxAngleDeg = 180f)
         )
 
         val smartBones = listOf(
+            SmartBoneAction(
+                id = "sb_sw_action",
+                name = "Action Switch",
+                boneId = "bone_sw_action",
+                minAngleDeg = 0f,
+                maxAngleDeg = 180f,
+                currentValue = 0f,
+                targetDescription = "Rotate bone to switch Action (Off/Idle/Walk/Run/Jump/Talk/Blink)",
+                switchTarget = BoneSwitchTarget.ACTION,
+                switchStates = listOf("Off", "Idle", "Walk", "Run", "Jump", "Talk", "Blink")
+            ),
+            SmartBoneAction(
+                id = "sb_sw_mouth",
+                name = "Mouth Sync Switch",
+                boneId = "bone_sw_mouth",
+                minAngleDeg = 0f,
+                maxAngleDeg = 180f,
+                currentValue = 0f,
+                targetDescription = "Rotate bone to control Mouth Sync (Auto/Rest/A/E/I/O/U/M/L/F/W)",
+                switchTarget = BoneSwitchTarget.MOUTH_SYNC,
+                targetLayerId = "layer_mouth_sw",
+                switchStates = listOf("Auto", "Rest", "A", "E", "I", "O", "U", "M", "L", "F", "W")
+            ),
+            SmartBoneAction(
+                id = "sb_sw_eye",
+                name = "Eye Switch",
+                boneId = "bone_sw_eye",
+                minAngleDeg = 0f,
+                maxAngleDeg = 180f,
+                currentValue = 0f,
+                targetDescription = "Rotate bone to switch Eye state (Open/Half/Blink/Wide/Wink_L/Happy/Angry)",
+                switchTarget = BoneSwitchTarget.EYE,
+                targetLayerId = "layer_eye_sw",
+                switchStates = listOf("Open", "Half", "Blink", "Wide", "Wink_L", "Happy", "Angry")
+            ),
             SmartBoneAction("sb_smile", "Smile", "bone_head", -25f, 25f, 0.4f, "Mouth curvature & cheek lift"),
             SmartBoneAction("sb_blink", "Blink", "bone_head", -15f, 15f, 0.0f, "Eyelid closure visibility"),
             SmartBoneAction("sb_arm_bend", "Arm Bend", "bone_elbow_l", 0f, 150f, 0.25f, "Bicep bulge & sleeve morph")

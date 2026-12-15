@@ -9,9 +9,10 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Loop
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.FilterChip
@@ -43,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +54,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -75,9 +79,12 @@ import com.example.ui.theme.StudioPanelSurface
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VectorCyan
+import com.example.viewmodel.StudioDialog
 import com.example.viewmodel.StudioUiState
 import com.example.viewmodel.StudioViewModel
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun TimelinePanel(
@@ -85,7 +92,14 @@ fun TimelinePanel(
     viewModel: StudioViewModel
 ) {
     val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
     val scene = state.scene
+    val startFrame = scene.startFrame.coerceAtLeast(0)
+    val endFrame = scene.totalFrames.coerceAtLeast(startFrame + 1)
+    val spanFrames = (endFrame - startFrame).coerceAtLeast(1)
+    val fps = scene.fps.coerceAtLeast(1)
+    val currentSec = state.currentFrame / fps.toFloat()
+    val endSec = endFrame / fps.toFloat()
     val selectedKf = scene.keyframes.firstOrNull { it.id == state.selectedKeyframeId }
 
     Column(
@@ -103,7 +117,7 @@ fun TimelinePanel(
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 6.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             IconButton(onClick = { viewModel.toggleTimeline() }, modifier = Modifier.size(48.dp)) {
                 Icon(
@@ -113,13 +127,57 @@ fun TimelinePanel(
                 )
             }
 
-            Surface(color = StudioObsidian, shape = RoundedCornerShape(4.dp)) {
-                Text(
-                    text = "F${state.currentFrame.toString().padStart(3, '0')}/${scene.totalFrames} • ${scene.fps}fps",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 13.sp, fontFamily = MonoFontFamily),
-                    color = ProGold,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                )
+            Surface(
+                color = StudioObsidian,
+                shape = RoundedCornerShape(6.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, ProGold.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clickable { viewModel.openDialog(StudioDialog.TIMELINE_RANGE) }
+                    .testTag("tl_range_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Schedule,
+                        contentDescription = "Set Start and End Time",
+                        tint = ProGold,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "F%03d [%d..%d] • %.1fs/%.1fs • %dfps",
+                            state.currentFrame,
+                            startFrame,
+                            endFrame,
+                            currentSec,
+                            endSec,
+                            fps
+                        ),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontFamily = MonoFontFamily),
+                        color = ProGoldBright
+                    )
+                }
+            }
+
+            TimelineTextPill(
+                label = "Start/End",
+                active = startFrame > 0 || endFrame != 120,
+                testTag = "tl_start_end_button"
+            ) {
+                viewModel.openDialog(StudioDialog.TIMELINE_RANGE)
+            }
+
+            TimelineTextPill(
+                label = "∞",
+                active = scene.infiniteExtend,
+                testTag = "tl_infinite_toggle"
+            ) {
+                viewModel.toggleInfiniteTimeline()
             }
 
             IconButton(onClick = { viewModel.firstFrame() }, modifier = Modifier.size(48.dp).testTag("tl_first")) {
@@ -160,6 +218,19 @@ fun TimelinePanel(
             }
             TimelineTextPill("AutoKey", active = state.autoKeyframeEnabled) {
                 viewModel.toggleAutoKeyframe()
+            }
+            TimelineTextPill("-", active = false, testTag = "tl_zoom_out") {
+                viewModel.zoomTimelineBy(0.6f)
+            }
+            TimelineTextPill(
+                label = if (state.timelineZoom <= 1.01f) "Fit" else "${state.timelineZoom.roundToInt()}x",
+                active = state.timelineZoom > 1.01f,
+                testTag = "tl_zoom_fit"
+            ) {
+                viewModel.resetTimelineZoom()
+            }
+            TimelineTextPill("+", active = false, testTag = "tl_zoom_in") {
+                viewModel.zoomTimelineBy(1.65f)
             }
             IconButton(onClick = { viewModel.addManualKeyframeAtCurrentFrame() }, modifier = Modifier.size(48.dp).testTag("tl_add_key")) {
                 Icon(Icons.Default.Add, contentDescription = "Add Keyframe", tint = VectorCyan)
@@ -213,7 +284,6 @@ fun TimelinePanel(
 
         if (state.timelineExpanded) {
             HorizontalDivider(color = StudioBorderSubtle)
-            val totalFrames = scene.totalFrames.coerceAtLeast(24)
             val tracks = listOf(
                 Triple("Bones", BoneRuby, TrackKind.BONE),
                 Triple("Layers", LayerBlue, TrackKind.LAYER),
@@ -237,14 +307,14 @@ fun TimelinePanel(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(24.dp)
+                            .height(26.dp)
                             .background(StudioObsidian),
                         contentAlignment = Alignment.CenterStart
                     ) {
                         Text(
-                            text = " TRACKS",
+                            text = if (scene.infiniteExtend) " TRACKS ∞" else " TRACKS",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = TextSecondary
+                            color = if (scene.infiniteExtend) ProGoldBright else TextSecondary
                         )
                     }
                     tracks.forEach { (name, color, _) ->
@@ -272,114 +342,248 @@ fun TimelinePanel(
                     }
                 }
 
-                // Right Scrubbable Keyframe Tracks + Red Playhead
-                Canvas(
+                // Right Scrubbable & Zoomable Ruler + Keyframe Tracks + Red Playhead
+                BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxSize()
+                        .fillMaxHeight()
                         .background(StudioObsidian)
-                        .pointerInput(totalFrames, scene.keyframes) {
-                            detectTapGestures { offset ->
-                                val tappedFrame = ((offset.x / size.width.coerceAtLeast(1)) * totalFrames)
-                                    .toInt()
-                                    .coerceIn(0, totalFrames)
-                                // Check if user tapped near an existing keyframe diamond
-                                val rulerH = 24.dp.toPx()
-                                if (offset.y > rulerH) {
-                                    val trackIdx = (((offset.y - rulerH) / (size.height - rulerH)) * tracks.size).toInt().coerceIn(0, tracks.lastIndex)
-                                    val kind = tracks[trackIdx].third
-                                    val hit = scene.keyframes.firstOrNull { kf ->
-                                        kf.trackKind == kind && abs(kf.frame - tappedFrame) <= 3
-                                    }
-                                    viewModel.selectKeyframe(hit?.id)
-                                }
-                                viewModel.setCurrentFrame(tappedFrame)
-                            }
-                        }
-                        .pointerInput(totalFrames) {
-                            detectDragGestures { change, _ ->
-                                val f = ((change.position.x / size.width.coerceAtLeast(1)) * totalFrames)
-                                    .toInt()
-                                    .coerceIn(0, totalFrames)
-                                viewModel.setCurrentFrame(f)
-                                change.consume()
-                            }
-                        }
                 ) {
-                    val rulerH = 24.dp.toPx()
-                    val trackH = (size.height - rulerH) / tracks.size
+                    val viewportWidthDp = maxWidth
+                    val zoomedWidthDp = (viewportWidthDp * state.timelineZoom).coerceAtMost(12000.dp)
+                    val timelineScroll = rememberScrollState()
+                    val isZoomed = state.timelineZoom > 1.01f
 
-                    // Ruler background & 12-frame ticks (0, 12, 24, ..., 120)
-                    drawRect(StudioPanelDark, topLeft = Offset.Zero, size = Size(size.width, rulerH))
-                    for (f in 0..totalFrames step 12) {
-                        val x = (f / totalFrames.toFloat()) * size.width
-                        drawLine(StudioBorderSubtle, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
-                        drawText(
-                            textMeasurer = textMeasurer,
-                            text = "$f",
-                            topLeft = Offset((x + 3f).coerceAtMost(size.width - 26f), 4f),
-                            style = TextStyle(color = TextSecondary, fontSize = 9.sp, fontFamily = MonoFontFamily)
-                        )
+                    LaunchedEffect(state.currentFrame, state.isPlaying, isZoomed, zoomedWidthDp) {
+                        if (isZoomed && timelineScroll.maxValue > 0) {
+                            val progress = ((state.currentFrame - startFrame).toFloat() / spanFrames.toFloat()).coerceIn(0f, 1f)
+                            val totalPx = with(density) { zoomedWidthDp.toPx() }
+                            val viewportPx = with(density) { viewportWidthDp.toPx() }
+                            val playX = progress * totalPx
+                            val targetScroll = (playX - viewportPx * 0.5f).roundToInt().coerceIn(0, timelineScroll.maxValue)
+                            if (state.isPlaying) {
+                                if (playX < timelineScroll.value || playX > timelineScroll.value + viewportPx) {
+                                    timelineScroll.scrollTo(targetScroll)
+                                }
+                            }
+                        }
                     }
 
-                    // Track rows + keyframe diamonds + audio waveform
-                    tracks.forEachIndexed { idx, (_, color, kind) ->
-                        val topY = rulerH + idx * trackH
-                        val midY = topY + trackH / 2f
-                        drawLine(StudioBorderSubtle, Offset(0f, topY), Offset(size.width, topY), 1f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .horizontalScroll(timelineScroll, enabled = isZoomed)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .width(zoomedWidthDp)
+                                .fillMaxHeight()
+                        ) {
+                            // Top Ruler Canvas (always scrubs playhead on tap or drag)
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(26.dp)
+                                    .background(StudioPanelDark)
+                                    .pointerInput(startFrame, endFrame, zoomedWidthDp) {
+                                        detectTapGestures { offset ->
+                                            val f = (startFrame + ((offset.x / size.width.coerceAtLeast(1)) * spanFrames).roundToInt())
+                                                .coerceIn(startFrame, endFrame)
+                                            viewModel.setCurrentFrame(f)
+                                        }
+                                    }
+                                    .pointerInput(startFrame, endFrame, zoomedWidthDp) {
+                                        detectDragGestures { change, _ ->
+                                            val f = (startFrame + ((change.position.x / size.width.coerceAtLeast(1)) * spanFrames).roundToInt())
+                                                .coerceIn(startFrame, endFrame)
+                                            viewModel.setCurrentFrame(f)
+                                            change.consume()
+                                        }
+                                    }
+                            ) {
+                                val minLabelSpacingPx = 64.dp.toPx()
+                                val tickStep = computeTimelineTickStep(spanFrames, size.width, minLabelSpacingPx)
+                                val firstTick = if (startFrame % tickStep == 0) startFrame else ((startFrame / tickStep) + 1) * tickStep
 
-                        if (kind == TrackKind.AUDIO) {
-                            scene.audioClips.forEach { clip ->
-                                val startX = (clip.startFrame / totalFrames.toFloat()) * size.width
-                                val clipW = ((clip.durationFrames / totalFrames.toFloat()) * size.width).coerceAtLeast(18f)
-                                drawRect(
-                                    color = AudioAmber.copy(alpha = 0.18f),
-                                    topLeft = Offset(startX, topY + 2f),
-                                    size = Size(clipW, trackH - 4f)
+                                drawRect(StudioPanelDark, topLeft = Offset.Zero, size = size)
+
+                                // Draw Start tick
+                                drawText(
+                                    textMeasurer = textMeasurer,
+                                    text = formatTickLabel(startFrame),
+                                    topLeft = Offset(3f, 5f),
+                                    style = TextStyle(color = TextSecondary, fontSize = 9.sp, fontFamily = MonoFontFamily)
                                 )
-                                val wf = clip.waveform
-                                if (wf.isNotEmpty()) {
-                                    val barW = clipW / wf.size
-                                    wf.forEachIndexed { bi, amp ->
-                                        val bh = (trackH - 6f) * amp.coerceIn(0.1f, 1f)
-                                        drawLine(
-                                            color = AudioAmber,
-                                            start = Offset(startX + bi * barW, midY - bh / 2f),
-                                            end = Offset(startX + bi * barW, midY + bh / 2f),
-                                            strokeWidth = maxOf(1.5f, barW * 0.6f)
+
+                                var fTick = firstTick
+                                while (fTick <= endFrame) {
+                                    val x = ((fTick - startFrame) / spanFrames.toFloat()) * size.width
+                                    drawLine(StudioBorderSubtle, Offset(x, size.height * 0.45f), Offset(x, size.height), strokeWidth = 1f)
+                                    if (x > 34.dp.toPx() && x < size.width - 36.dp.toPx()) {
+                                        drawText(
+                                            textMeasurer = textMeasurer,
+                                            text = formatTickLabel(fTick),
+                                            topLeft = Offset((x + 3f).coerceAtMost(size.width - 32f), 5f),
+                                            style = TextStyle(color = TextSecondary, fontSize = 9.sp, fontFamily = MonoFontFamily)
                                         )
                                     }
+                                    fTick += tickStep
                                 }
-                            }
-                        } else {
-                            scene.keyframes.filter { it.trackKind == kind }.forEach { kf ->
-                                val kx = (kf.frame / totalFrames.toFloat()) * size.width
-                                val r = if (kf.id == state.selectedKeyframeId) 9.dp.toPx() else 6.dp.toPx()
-                                val diamond = Path().apply {
-                                    moveTo(kx, midY - r)
-                                    lineTo(kx + r, midY)
-                                    lineTo(kx, midY + r)
-                                    lineTo(kx - r, midY)
+
+                                // Draw End tick label on far right
+                                val endLabel = if (scene.infiniteExtend) "${formatTickLabel(endFrame)}+" else formatTickLabel(endFrame)
+                                drawText(
+                                    textMeasurer = textMeasurer,
+                                    text = endLabel,
+                                    topLeft = Offset((size.width - 38.dp.toPx()).coerceAtLeast(0f), 5f),
+                                    style = TextStyle(color = ProGold, fontSize = 9.sp, fontFamily = MonoFontFamily)
+                                )
+
+                                // Red Playhead Triangle
+                                val playX = (((state.currentFrame - startFrame) / spanFrames.toFloat()) * size.width)
+                                    .coerceIn(0f, size.width)
+                                val head = Path().apply {
+                                    moveTo(playX - 7.dp.toPx(), 0f)
+                                    lineTo(playX + 7.dp.toPx(), 0f)
+                                    lineTo(playX, 12.dp.toPx())
                                     close()
                                 }
-                                drawPath(diamond, if (kf.id == state.selectedKeyframeId) ProGoldBright else color)
+                                drawPath(head, BoneRuby)
+                            }
+
+                            // Tracks Canvas (tap to select keyframe / jump; drag to scrub when Fit, pan when zoomed)
+                            val tracksBaseModifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .background(StudioObsidian)
+                                .pointerInput(startFrame, endFrame, scene.keyframes, zoomedWidthDp) {
+                                    detectTapGestures { offset ->
+                                        val tappedFrame = (startFrame + ((offset.x / size.width.coerceAtLeast(1)) * spanFrames).roundToInt())
+                                            .coerceIn(startFrame, endFrame)
+                                        val trackIdx = ((offset.y / size.height.coerceAtLeast(1)) * tracks.size)
+                                            .toInt()
+                                            .coerceIn(0, tracks.lastIndex)
+                                        val kind = tracks[trackIdx].third
+                                        val hitTolerance = ((22.dp.toPx() / size.width.toFloat().coerceAtLeast(1f)) * spanFrames).roundToInt().coerceAtLeast(2)
+                                        val hit = scene.keyframes
+                                            .filter { it.trackKind == kind && abs(it.frame - tappedFrame) <= hitTolerance }
+                                            .minByOrNull { abs(it.frame - tappedFrame) }
+                                        viewModel.selectKeyframe(hit?.id)
+                                        viewModel.setCurrentFrame(hit?.frame ?: tappedFrame)
+                                    }
+                                }
+
+                            val tracksModifier = if (!isZoomed) {
+                                tracksBaseModifier.pointerInput(startFrame, endFrame) {
+                                    detectDragGestures { change, _ ->
+                                        val f = (startFrame + ((change.position.x / size.width.coerceAtLeast(1)) * spanFrames).roundToInt())
+                                            .coerceIn(startFrame, endFrame)
+                                        viewModel.setCurrentFrame(f)
+                                        change.consume()
+                                    }
+                                }
+                            } else {
+                                tracksBaseModifier
+                            }
+
+                            Canvas(modifier = tracksModifier) {
+                                val trackH = size.height / tracks.size
+                                val minLabelSpacingPx = 64.dp.toPx()
+                                val tickStep = computeTimelineTickStep(spanFrames, size.width, minLabelSpacingPx)
+                                val firstTick = if (startFrame % tickStep == 0) startFrame else ((startFrame / tickStep) + 1) * tickStep
+
+                                // Vertical grid lines synced to ruler ticks
+                                var fTick = firstTick
+                                while (fTick <= endFrame) {
+                                    val x = ((fTick - startFrame) / spanFrames.toFloat()) * size.width
+                                    drawLine(StudioBorderSubtle.copy(alpha = 0.6f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
+                                    fTick += tickStep
+                                }
+
+                                // Track rows + keyframe diamonds + audio waveform
+                                tracks.forEachIndexed { idx, (_, color, kind) ->
+                                    val topY = idx * trackH
+                                    val midY = topY + trackH / 2f
+                                    drawLine(StudioBorderSubtle, Offset(0f, topY), Offset(size.width, topY), 1f)
+
+                                    if (kind == TrackKind.AUDIO) {
+                                        scene.audioClips.forEach { clip ->
+                                            val clipEnd = clip.startFrame + clip.durationFrames
+                                            if (clipEnd < startFrame || clip.startFrame > endFrame) return@forEach
+                                            val startX = ((clip.startFrame - startFrame) / spanFrames.toFloat()) * size.width
+                                            val clipW = ((clip.durationFrames / spanFrames.toFloat()) * size.width).coerceAtLeast(18f)
+                                            drawRect(
+                                                color = AudioAmber.copy(alpha = 0.18f),
+                                                topLeft = Offset(startX, topY + 2f),
+                                                size = Size(clipW, trackH - 4f)
+                                            )
+                                            val wf = clip.waveform
+                                            if (wf.isNotEmpty()) {
+                                                val barW = clipW / wf.size
+                                                wf.forEachIndexed { bi, amp ->
+                                                    val bh = (trackH - 6f) * amp.coerceIn(0.1f, 1f)
+                                                    drawLine(
+                                                        color = AudioAmber,
+                                                        start = Offset(startX + bi * barW, midY - bh / 2f),
+                                                        end = Offset(startX + bi * barW, midY + bh / 2f),
+                                                        strokeWidth = maxOf(1.5f, barW * 0.6f)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        scene.keyframes.filter { it.trackKind == kind && it.frame in startFrame..endFrame }.forEach { kf ->
+                                            val kx = ((kf.frame - startFrame) / spanFrames.toFloat()) * size.width
+                                            val r = if (kf.id == state.selectedKeyframeId) 9.dp.toPx() else 6.dp.toPx()
+                                            val diamond = Path().apply {
+                                                moveTo(kx, midY - r)
+                                                lineTo(kx + r, midY)
+                                                lineTo(kx, midY + r)
+                                                lineTo(kx - r, midY)
+                                                close()
+                                            }
+                                            drawPath(diamond, if (kf.id == state.selectedKeyframeId) ProGoldBright else color)
+                                        }
+                                    }
+                                }
+
+                                // Red Playhead Line
+                                val playX = (((state.currentFrame - startFrame) / spanFrames.toFloat()) * size.width)
+                                    .coerceIn(0f, size.width)
+                                drawLine(BoneRuby, Offset(playX, 0f), Offset(playX, size.height), strokeWidth = 2.5.dp.toPx())
                             }
                         }
                     }
-
-                    // Red Playhead Line
-                    val playX = (state.currentFrame / totalFrames.toFloat()) * size.width
-                    drawLine(BoneRuby, Offset(playX, 0f), Offset(playX, size.height), strokeWidth = 2.5.dp.toPx())
-                    val head = Path().apply {
-                        moveTo(playX - 7.dp.toPx(), 0f)
-                        lineTo(playX + 7.dp.toPx(), 0f)
-                        lineTo(playX, 11.dp.toPx())
-                        close()
-                    }
-                    drawPath(head, BoneRuby)
                 }
             }
         }
+    }
+}
+
+private fun computeTimelineTickStep(spanFrames: Int, widthPx: Float, minSpacingPx: Float): Int {
+    val maxLabels = (widthPx / minSpacingPx).coerceAtLeast(3f)
+    val candidates = intArrayOf(
+        1, 2, 4, 6, 12, 24, 48, 60, 120, 240, 360, 600,
+        1200, 2400, 3600, 6000, 12000, 24000, 60000, 120000,
+        300000, 600000, 1200000
+    )
+    for (step in candidates) {
+        if (spanFrames / step.toFloat() <= maxLabels) {
+            return step
+        }
+    }
+    var dynamicStep = 2400000
+    while (spanFrames / dynamicStep.toFloat() > maxLabels && dynamicStep < Int.MAX_VALUE / 2) {
+        dynamicStep *= 2
+    }
+    return dynamicStep
+}
+
+private fun formatTickLabel(frame: Int): String {
+    return when {
+        frame >= 1_000_000 -> String.format(Locale.US, "%.1fM", frame / 1_000_000f)
+        frame >= 10_000 -> String.format(Locale.US, "%.1fk", frame / 1_000f)
+        else -> "$frame"
     }
 }
 
@@ -387,6 +591,7 @@ fun TimelinePanel(
 private fun TimelineTextPill(
     label: String,
     active: Boolean,
+    testTag: String? = null,
     onClick: () -> Unit
 ) {
     Surface(
@@ -395,6 +600,7 @@ private fun TimelineTextPill(
         border = androidx.compose.foundation.BorderStroke(1.dp, if (active) ProGold else StudioBorderSubtle),
         modifier = Modifier
             .heightIn(min = 48.dp)
+            .let { if (testTag != null) it.testTag(testTag) else it }
             .clickable { onClick() }
     ) {
         Box(

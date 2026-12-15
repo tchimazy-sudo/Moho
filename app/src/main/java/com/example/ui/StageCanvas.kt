@@ -70,6 +70,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -78,6 +79,7 @@ import androidx.compose.ui.unit.sp
 import com.example.engine.EvaluatedBone
 import com.example.engine.EvaluatedScene
 import com.example.engine.SceneEvaluator
+import com.example.model.BoneSwitchTarget
 import com.example.model.BooleanOp
 import com.example.model.FillStyle
 import com.example.model.GroupMaskMode
@@ -85,6 +87,7 @@ import com.example.model.LayerMaskRole
 import com.example.model.LayerType
 import com.example.model.MeshVertexOffset
 import com.example.model.ShapeKind
+import com.example.model.SmartBoneAction
 import com.example.model.StrokeMaskRole
 import com.example.model.StudioLayer
 import com.example.model.StudioScene
@@ -156,8 +159,8 @@ fun StageCanvas(
         SceneEvaluator.evaluate(scene, state.currentFrame, activeActionName, state.physicsTick)
     }
     val onionPrev = remember(scene, state.currentFrame, state.onionSkinEnabled) {
-        if (state.onionSkinEnabled && state.currentFrame > 0) {
-            SceneEvaluator.evaluate(scene, (state.currentFrame - 2).coerceAtLeast(0))
+        if (state.onionSkinEnabled && state.currentFrame > scene.startFrame) {
+            SceneEvaluator.evaluate(scene, (state.currentFrame - 2).coerceAtLeast(scene.startFrame))
         } else null
     }
     val onionNext = remember(scene, state.currentFrame, state.onionSkinEnabled) {
@@ -1035,11 +1038,19 @@ fun StageCanvas(
                 // Articulated Moho Bone Overlay
                 val showStrength = state.activeTool == ToolType.BONE_STRENGTH
                 evaluated.bones.values.forEach { eb ->
+                    val switchSb = scene.smartBones.firstOrNull {
+                        it.boneId == eb.bone.id && it.switchTarget != BoneSwitchTarget.NONE
+                    }
+                    val switchLabel = switchSb?.let { evaluated.smartBoneSwitchStates[it.id] }
                     drawMohoBone(
                         eb = eb,
                         selected = eb.bone.id == state.selectedBoneId,
                         isSmartBone = scene.smartBones.any { it.boneId == eb.bone.id },
-                        showStrength = showStrength
+                        showStrength = showStrength,
+                        switchSmartBone = switchSb,
+                        switchStateLabel = switchLabel,
+                        scene = scene,
+                        textMeasurer = textMeasurer
                     )
                 }
 
@@ -1613,6 +1624,9 @@ private fun DrawScope.renderStageLayersAndGroups(
         .sortedBy { it.zDepth }
 
     val maskBounds = Rect(-400f, -400f, scene.stageWidth + 400f, scene.stageHeight + 400f)
+    val hasVisibleEyeSwitch = scene.layers.any {
+        it.visible && it.type == LayerType.SWITCH && it.name.contains("eye", ignoreCase = true)
+    }
 
     fun drawChildLayer(
         layer: StudioLayer,
@@ -1626,6 +1640,9 @@ private fun DrawScope.renderStageLayersAndGroups(
         val rawAlpha = evaluated.layerOpacities[layer.id] ?: layer.opacity
         val effectiveAlpha = if (forceOpaqueMask) 1f else (rawAlpha * groupOpacityMultiplier).coerceIn(0f, 1f)
         val boundBone = scene.bones.firstOrNull { it.boundLayerId == layer.id }?.let { evaluated.bones[it.id] }
+            ?: if (layer.type == LayerType.SWITCH && (layer.name.contains("mouth", true) || layer.name.contains("eye", true))) {
+                evaluated.bones["bone_head"] ?: evaluated.bones.values.firstOrNull { it.bone.name.contains("head", true) }
+            } else null
 
         withTransform({
             translate(dx, dy)
@@ -1669,7 +1686,8 @@ private fun DrawScope.renderStageLayersAndGroups(
                     layerBoundBone = boundBone,
                     textMeasurer = textMeasurer,
                     asMaskGeometry = asMaskGeometry,
-                    maskBounds = maskBounds
+                    maskBounds = maskBounds,
+                    skipStaticEyes = hasVisibleEyeSwitch
                 )
                 LayerType.IMAGE -> drawComposeImageLayer(layer, decodedImages[layer.id], scene, effectiveAlpha)
                 LayerType.SWITCH -> drawComposeSwitchLayer(layer, evaluated.activeSwitches[layer.id] ?: layer.activeSwitchOption, effectiveAlpha)
@@ -1926,12 +1944,14 @@ private fun DrawScope.drawComposeVectorLayer(
     layerBoundBone: EvaluatedBone?,
     textMeasurer: TextMeasurer,
     asMaskGeometry: Boolean = false,
-    maskBounds: Rect = Rect(-400f, -400f, 2320f, 1480f)
+    maskBounds: Rect = Rect(-400f, -400f, 2320f, 1480f),
+    skipStaticEyes: Boolean = false
 ) {
     val warpPt = drawVectorWarpResolver(layer, evaluatedBones, layerBoundBone)
 
     fun drawStrokeNormal(stroke: VectorStroke, drawEditorHandles: Boolean) {
         if (stroke.points.isEmpty()) return
+        if (skipStaticEyes && (stroke.id == "st_eye_l" || stroke.id == "st_eye_r")) return
         val isStrokeSelected = selectAll || stroke.id == selectedStrokeId || stroke.id in selectedStrokeIds
 
         if (stroke.shapeKind == ShapeKind.TEXT) {
@@ -2245,26 +2265,111 @@ private fun DrawScope.drawComposeSwitchLayer(
     activeOption: String,
     alpha: Float
 ) {
-    if (layer.name.contains("mouth", ignoreCase = true)) {
-        val cx = 960f
-        val cy = 368f
-        val fill = Color(0xFF991B1B).copy(alpha = alpha)
-        val outline = Color(0xFF0F172A).copy(alpha = alpha)
-        when (activeOption) {
-            "A", "I", "Mouth_A" -> {
-                drawOval(fill, topLeft = Offset(cx - 28f, cy - 12f), size = Size(56f, 32f))
-                drawOval(outline, topLeft = Offset(cx - 28f, cy - 12f), size = Size(56f, 32f), style = Stroke(5f))
+    val outline = Color(0xFF0F172A).copy(alpha = alpha)
+    if (layer.name.contains("eye", ignoreCase = true)) {
+        val leftCx = 925f
+        val rightCx = 1000f
+        val cy = 305f
+        val scleraColor = Color.White.copy(alpha = alpha)
+        val pupilColor = Color(0xFF0F172A).copy(alpha = alpha)
+        val shineColor = Color.White.copy(alpha = alpha)
+
+        fun drawOpenEye(cx: Float, rx: Float = 15f, ry: Float = 20f, pupilR: Float = 10f) {
+            drawOval(scleraColor, topLeft = Offset(cx - rx, cy - ry), size = Size(rx * 2f, ry * 2f))
+            drawOval(outline, topLeft = Offset(cx - rx, cy - ry), size = Size(rx * 2f, ry * 2f), style = Stroke(4f))
+            drawOval(pupilColor, topLeft = Offset(cx - pupilR, cy - pupilR * 1.1f), size = Size(pupilR * 2f, pupilR * 2.2f))
+            drawCircle(shineColor, radius = 3.8f, center = Offset(cx + 3.5f, cy - 5f))
+        }
+
+        fun drawClosedLid(cx: Float, curveDown: Boolean = true) {
+            val path = Path().apply {
+                moveTo(cx - 16f, cy + if (curveDown) -2f else 5f)
+                quadraticTo(cx, cy + if (curveDown) 14f else -13f, cx + 16f, cy + if (curveDown) -2f else 5f)
             }
-            "O", "U", "W", "Mouth_O" -> {
-                drawOval(fill, topLeft = Offset(cx - 18f, cy - 15f), size = Size(36f, 32f))
-                drawOval(outline, topLeft = Offset(cx - 18f, cy - 15f), size = Size(36f, 32f), style = Stroke(5f))
+            drawPath(path, outline, style = Stroke(width = 6f, cap = StrokeCap.Round))
+        }
+
+        when {
+            activeOption.equals("Blink", ignoreCase = true) -> {
+                drawClosedLid(leftCx, curveDown = true)
+                drawClosedLid(rightCx, curveDown = true)
             }
-            "E", "L", "F" -> {
-                drawRoundRect(fill, topLeft = Offset(cx - 30f, cy - 8f), size = Size(60f, 18f))
-                drawRoundRect(outline, topLeft = Offset(cx - 30f, cy - 8f), size = Size(60f, 18f), style = Stroke(5f))
+            activeOption.equals("Half", ignoreCase = true) -> {
+                listOf(leftCx, rightCx).forEach { cx ->
+                    drawOval(scleraColor, topLeft = Offset(cx - 15f, cy - 12f), size = Size(30f, 24f))
+                    drawOval(pupilColor, topLeft = Offset(cx - 8f, cy - 4f), size = Size(16f, 16f))
+                    drawOval(outline, topLeft = Offset(cx - 15f, cy - 12f), size = Size(30f, 24f), style = Stroke(4f))
+                    drawLine(outline, Offset(cx - 17f, cy - 5f), Offset(cx + 17f, cy - 5f), strokeWidth = 5f, cap = StrokeCap.Round)
+                }
+            }
+            activeOption.equals("Wide", ignoreCase = true) -> {
+                drawOpenEye(leftCx, rx = 19f, ry = 24f, pupilR = 7.5f)
+                drawOpenEye(rightCx, rx = 19f, ry = 24f, pupilR = 7.5f)
+            }
+            activeOption.equals("Wink_L", ignoreCase = true) -> {
+                drawClosedLid(leftCx, curveDown = false)
+                drawOpenEye(rightCx, rx = 15f, ry = 20f, pupilR = 10f)
+            }
+            activeOption.equals("Happy", ignoreCase = true) -> {
+                drawClosedLid(leftCx, curveDown = false)
+                drawClosedLid(rightCx, curveDown = false)
+            }
+            activeOption.equals("Angry", ignoreCase = true) -> {
+                drawOpenEye(leftCx, rx = 14f, ry = 17f, pupilR = 9f)
+                drawOpenEye(rightCx, rx = 14f, ry = 17f, pupilR = 9f)
+                drawLine(outline, Offset(leftCx - 16f, cy - 23f), Offset(leftCx + 15f, cy - 12f), strokeWidth = 6f, cap = StrokeCap.Round)
+                drawLine(outline, Offset(rightCx - 15f, cy - 12f), Offset(rightCx + 16f, cy - 23f), strokeWidth = 6f, cap = StrokeCap.Round)
             }
             else -> {
-                drawLine(outline, Offset(cx - 24f, cy), Offset(cx + 24f, cy), strokeWidth = 6f, cap = StrokeCap.Round)
+                // Default "Open"
+                drawOpenEye(leftCx)
+                drawOpenEye(rightCx)
+            }
+        }
+    } else if (layer.name.contains("mouth", ignoreCase = true)) {
+        val cx = 962f
+        val cy = 368f
+        val fill = Color(0xFF991B1B).copy(alpha = alpha)
+        val tongue = Color(0xFFFB7185).copy(alpha = alpha)
+        val teeth = Color.White.copy(alpha = alpha)
+        when (activeOption) {
+            "A", "Mouth_A" -> {
+                drawOval(fill, topLeft = Offset(cx - 28f, cy - 12f), size = Size(56f, 34f))
+                drawOval(tongue, topLeft = Offset(cx - 14f, cy + 4f), size = Size(28f, 14f))
+                drawOval(outline, topLeft = Offset(cx - 28f, cy - 12f), size = Size(56f, 34f), style = Stroke(5f))
+            }
+            "I" -> {
+                drawRoundRect(teeth, topLeft = Offset(cx - 28f, cy - 10f), size = Size(56f, 20f), cornerRadius = CornerRadius(10f, 10f))
+                drawRoundRect(outline, topLeft = Offset(cx - 28f, cy - 10f), size = Size(56f, 20f), cornerRadius = CornerRadius(10f, 10f), style = Stroke(5f))
+            }
+            "O", "Mouth_O" -> {
+                drawOval(fill, topLeft = Offset(cx - 18f, cy - 16f), size = Size(36f, 34f))
+                drawOval(outline, topLeft = Offset(cx - 18f, cy - 16f), size = Size(36f, 34f), style = Stroke(5f))
+            }
+            "U", "W" -> {
+                drawOval(fill, topLeft = Offset(cx - 12f, cy - 11f), size = Size(24f, 24f))
+                drawOval(outline, topLeft = Offset(cx - 12f, cy - 11f), size = Size(24f, 24f), style = Stroke(5f))
+            }
+            "E", "L" -> {
+                drawRoundRect(fill, topLeft = Offset(cx - 30f, cy - 9f), size = Size(60f, 20f), cornerRadius = CornerRadius(8f, 8f))
+                drawLine(teeth, Offset(cx - 22f, cy - 4f), Offset(cx + 22f, cy - 4f), strokeWidth = 5f, cap = StrokeCap.Round)
+                drawRoundRect(outline, topLeft = Offset(cx - 30f, cy - 9f), size = Size(60f, 20f), cornerRadius = CornerRadius(8f, 8f), style = Stroke(5f))
+            }
+            "F" -> {
+                drawRoundRect(teeth, topLeft = Offset(cx - 22f, cy - 8f), size = Size(44f, 11f), cornerRadius = CornerRadius(4f, 4f))
+                drawLine(outline, Offset(cx - 26f, cy + 5f), Offset(cx + 26f, cy + 5f), strokeWidth = 5f, cap = StrokeCap.Round)
+                drawRoundRect(outline, topLeft = Offset(cx - 22f, cy - 8f), size = Size(44f, 11f), cornerRadius = CornerRadius(4f, 4f), style = Stroke(4f))
+            }
+            "M" -> {
+                drawLine(outline, Offset(cx - 26f, cy), Offset(cx + 26f, cy), strokeWidth = 7f, cap = StrokeCap.Round)
+            }
+            else -> {
+                // Rest
+                val restPath = Path().apply {
+                    moveTo(cx - 24f, cy - 2f)
+                    quadraticTo(cx, cy + 6f, cx + 24f, cy - 2f)
+                }
+                drawPath(restPath, outline, style = Stroke(width = 6f, cap = StrokeCap.Round))
             }
         }
     } else {
@@ -2272,9 +2377,9 @@ private fun DrawScope.drawComposeSwitchLayer(
         val hy = 505f
         val r = if (activeOption.contains("Closed", true)) 18f else 28f
         drawCircle(Color(0xFFFDE68A).copy(alpha = alpha), radius = r, center = Offset(hx, hy))
-        drawCircle(Color(0xFF0F172A).copy(alpha = alpha), radius = r, center = Offset(hx, hy), style = Stroke(5f))
+        drawCircle(outline, radius = r, center = Offset(hx, hy), style = Stroke(5f))
         if (activeOption.contains("Point", true)) {
-            drawLine(Color(0xFF0F172A).copy(alpha = alpha), Offset(hx + r, hy), Offset(hx + r + 26f, hy - 8f), strokeWidth = 8f, cap = StrokeCap.Round)
+            drawLine(outline, Offset(hx + r, hy), Offset(hx + r + 26f, hy - 8f), strokeWidth = 8f, cap = StrokeCap.Round)
         }
     }
 }
@@ -2338,15 +2443,59 @@ private fun DrawScope.drawMohoBone(
     eb: EvaluatedBone,
     selected: Boolean,
     isSmartBone: Boolean,
-    showStrength: Boolean
+    showStrength: Boolean,
+    switchSmartBone: SmartBoneAction? = null,
+    switchStateLabel: String? = null,
+    scene: StudioScene? = null,
+    textMeasurer: TextMeasurer? = null
 ) {
     val start = Offset(eb.worldStartX, eb.worldStartY)
     val end = Offset(eb.worldEndX, eb.worldEndY)
+    val switchAccent = when (switchSmartBone?.switchTarget) {
+        BoneSwitchTarget.ACTION -> ProGold
+        BoneSwitchTarget.MOUTH_SYNC -> VectorCyan
+        BoneSwitchTarget.EYE -> CameraEmerald
+        BoneSwitchTarget.SWITCH_LAYER -> SmartBoneViolet
+        else -> null
+    }
     val baseColor = when {
         eb.bone.isPin -> ProGold
         selected -> BoneRuby
+        switchAccent != null -> switchAccent
         isSmartBone -> SmartBoneViolet
         else -> Color(0xFF475569)
+    }
+
+    if (switchSmartBone != null && scene != null && !eb.bone.isPin) {
+        val dialR = eb.bone.length.coerceAtLeast(70f)
+        val sweep = (switchSmartBone.maxAngleDeg - switchSmartBone.minAngleDeg).coerceIn(-360f, 360f)
+        drawArc(
+            color = (switchAccent ?: SmartBoneViolet).copy(alpha = 0.42f),
+            startAngle = switchSmartBone.minAngleDeg,
+            sweepAngle = sweep,
+            useCenter = false,
+            topLeft = Offset(start.x - dialR, start.y - dialR),
+            size = Size(dialR * 2f, dialR * 2f),
+            style = Stroke(width = 3.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f)))
+        )
+        val states = SceneEvaluator.resolveSwitchStates(switchSmartBone, scene)
+        if (states.size >= 2) {
+            states.forEachIndexed { idx, stName ->
+                val frac = idx / (states.size - 1f)
+                val deg = switchSmartBone.minAngleDeg + sweep * frac
+                val rad = Math.toRadians(deg.toDouble())
+                val tickPos = Offset(
+                    start.x + (cos(rad) * dialR).toFloat(),
+                    start.y + (sin(rad) * dialR).toFloat()
+                )
+                val isCur = stName == switchStateLabel
+                drawCircle(
+                    color = if (isCur) ProGoldBright else (switchAccent ?: SmartBoneViolet).copy(alpha = 0.7f),
+                    radius = if (isCur) 7.5f else 4.5f,
+                    center = tickPos
+                )
+            }
+        }
     }
 
     if (showStrength && !eb.bone.isPin) {
@@ -2391,7 +2540,7 @@ private fun DrawScope.drawMohoBone(
         lineTo(shoulder.x - perpX, shoulder.y - perpY)
         close()
     }
-    drawPath(bonePath, baseColor.copy(alpha = if (selected) 0.48f else 0.26f))
+    drawPath(bonePath, baseColor.copy(alpha = if (selected) 0.48f else 0.28f))
     drawPath(bonePath, baseColor, style = Stroke(width = if (selected) 4f else 2.5f))
     drawCircle(baseColor, radius = 9f, center = start)
     drawCircle(Color.White, radius = 4f, center = start)
@@ -2399,5 +2548,46 @@ private fun DrawScope.drawMohoBone(
 
     if (eb.bone.constraintEnabled) {
         drawCircle(CameraEmerald, radius = 13f, center = start, style = Stroke(2.5f))
+    }
+
+    if (switchSmartBone != null && textMeasurer != null) {
+        val shortName = switchSmartBone.name.removeSuffix(" Switch").removeSuffix("Switch").trim()
+        val labelText = "$shortName: ${switchStateLabel ?: ""}"
+        val measured = textMeasurer.measure(
+            text = labelText,
+            style = TextStyle(
+                color = Color.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = MonoFontFamily
+            )
+        )
+        val badgeLeft = start.x - 20f
+        val badgeTop = start.y - eb.bone.length * 0.55f - measured.size.height
+        val padX = 12f
+        val padY = 6f
+        val badgeRect = Rect(
+            badgeLeft - padX,
+            badgeTop - padY,
+            badgeLeft + measured.size.width + padX,
+            badgeTop + measured.size.height + padY
+        )
+        drawRoundRect(
+            color = Color(0xFF141416).copy(alpha = 0.88f),
+            topLeft = badgeRect.topLeft,
+            size = badgeRect.size,
+            cornerRadius = CornerRadius(10f, 10f)
+        )
+        drawRoundRect(
+            color = switchAccent ?: SmartBoneViolet,
+            topLeft = badgeRect.topLeft,
+            size = badgeRect.size,
+            cornerRadius = CornerRadius(10f, 10f),
+            style = Stroke(2.5f)
+        )
+        drawText(
+            textLayoutResult = measured,
+            topLeft = Offset(badgeLeft, badgeTop)
+        )
     }
 }

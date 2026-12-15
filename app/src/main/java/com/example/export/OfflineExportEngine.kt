@@ -158,7 +158,12 @@ object OfflineExportEngine {
         // Align to 16-pixel macroblock multiples; cap MP4 surface to 1920x1080 if encoder limits 4K on mobile
         val width = (config.resolution.width.coerceAtMost(1920) / 16) * 16
         val height = (config.resolution.height.coerceAtMost(1080) / 16) * 16
-        val totalFrames = scene.totalFrames.coerceIn(24, 120)
+        val startF = scene.startFrame.coerceAtLeast(0)
+        val endF = scene.totalFrames.coerceAtLeast(startF + 1)
+        val rawFrameCount = (endF - startF).coerceAtLeast(1)
+        val frameStep = if (rawFrameCount > 3600) (rawFrameCount / 3600).coerceAtLeast(1) else 1
+        val exportFrames = (startF until endF step frameStep).toList().ifEmpty { listOf(startF) }
+        val totalFrames = exportFrames.size
         val bitrate = (width * height * 4 * (config.qualityPercent / 100f)).toInt().coerceIn(2_000_000, 12_000_000)
 
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
@@ -206,7 +211,7 @@ object OfflineExportEngine {
         try {
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             val bmpCanvas = Canvas(bitmap)
-            for (f in 0 until totalFrames) {
+            exportFrames.forEachIndexed { idx, f ->
                 val eval = SceneEvaluator.evaluate(scene, f)
                 renderSceneToAndroidCanvas(bmpCanvas, scene, eval, width, height, transparentBg = false, imageBitmaps = imageBitmaps)
 
@@ -217,7 +222,7 @@ object OfflineExportEngine {
                     surface.unlockCanvasAndPost(surfCanvas)
                 }
                 drainEncoder(false)
-                onProgress((f + 1).toFloat() / totalFrames)
+                onProgress((idx + 1).toFloat() / totalFrames)
             }
             bitmap.recycle()
             drainEncoder(true)
@@ -244,8 +249,15 @@ object OfflineExportEngine {
     ) {
         val w = config.resolution.width.coerceAtMost(1920)
         val h = config.resolution.height.coerceAtMost(1080)
-        val step = if (scene.totalFrames > 60) 2 else 1
-        val frames = (0 until scene.totalFrames step step).toList()
+        val startF = scene.startFrame.coerceAtLeast(0)
+        val endF = scene.totalFrames.coerceAtLeast(startF + 1)
+        val span = (endF - startF).coerceAtLeast(1)
+        val step = when {
+            span > 1800 -> (span / 600).coerceAtLeast(1)
+            span > 60 -> 2
+            else -> 1
+        }
+        val frames = (startF until endF step step).toList().ifEmpty { listOf(startF) }
         val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 
@@ -282,8 +294,10 @@ object OfflineExportEngine {
         val cellBmp = Bitmap.createBitmap(cellW, cellH, Bitmap.Config.ARGB_8888)
         val cellCanvas = Canvas(cellBmp)
 
+        val startF = scene.startFrame.coerceAtLeast(0)
+        val span = (scene.totalFrames - startF).coerceAtLeast(1)
         for (i in 0 until totalCells) {
-            val frameNum = (i * scene.totalFrames) / totalCells
+            val frameNum = startF + (i * span) / totalCells
             val eval = SceneEvaluator.evaluate(scene, frameNum)
             renderSceneToAndroidCanvas(cellCanvas, scene, eval, cellW, cellH, config.transparentBackground, imageBitmaps)
             val cx = (i % cols) * cellW.toFloat()
@@ -305,7 +319,11 @@ object OfflineExportEngine {
     ) {
         val w = 480
         val h = 270
-        val frameIndices = (0 until scene.totalFrames step 4).toList()
+        val startF = scene.startFrame.coerceAtLeast(0)
+        val endF = scene.totalFrames.coerceAtLeast(startF + 1)
+        val span = (endF - startF).coerceAtLeast(1)
+        val step = (span / 60).coerceAtLeast(4)
+        val frameIndices = (startF until endF step step).toList().ifEmpty { listOf(startF) }
         val delayCs = (100 / config.fps.coerceIn(12, 30)).coerceAtLeast(3)
 
         // Simple deterministic 6-bit 64-color web-safe palette (plus transparency index 0 if needed)
@@ -490,6 +508,9 @@ object OfflineExportEngine {
         val maskTop = -400f
         val maskRight = scene.stageWidth + 400f
         val maskBottom = scene.stageHeight + 400f
+        val hasVisibleEyeSwitch = scene.layers.any {
+            it.visible && it.type == LayerType.SWITCH && it.name.contains("eye", ignoreCase = true)
+        }
 
         fun drawSingleExportLayer(
             layer: StudioLayer,
@@ -502,6 +523,9 @@ object OfflineExportEngine {
             val rawOpacity = eval.layerOpacities[layer.id] ?: layer.opacity
             val alphaInt = if (forceOpaqueMask) 255 else ((rawOpacity * groupOpacityMult) * 255).toInt().coerceIn(0, 255)
             val boundBone = scene.bones.firstOrNull { it.boundLayerId == layer.id }?.let { eval.bones[it.id] }
+                ?: if (layer.type == LayerType.SWITCH && (layer.name.contains("mouth", true) || layer.name.contains("eye", true))) {
+                    eval.bones["bone_head"] ?: eval.bones.values.firstOrNull { it.bone.name.contains("head", true) }
+                } else null
 
             canvas.save()
             canvas.translate(dx, dy)
@@ -520,7 +544,8 @@ object OfflineExportEngine {
                     paint = paint,
                     strokePaint = strokePaint,
                     asMaskGeometry = asMaskGeometry,
-                    maskBounds = RectF(maskLeft, maskTop, maskRight, maskBottom)
+                    maskBounds = RectF(maskLeft, maskTop, maskRight, maskBottom),
+                    skipStaticEyes = hasVisibleEyeSwitch
                 )
                 LayerType.SWITCH -> drawSwitchLayer(canvas, layer, eval.activeSwitches[layer.id] ?: layer.activeSwitchOption, alphaInt, paint, strokePaint)
                 LayerType.PARTICLE -> drawParticleLayer(canvas, eval.particlesByLayer[layer.id].orEmpty(), alphaInt, paint)
@@ -673,7 +698,8 @@ object OfflineExportEngine {
         paint: Paint,
         strokePaint: Paint,
         asMaskGeometry: Boolean = false,
-        maskBounds: RectF = RectF(-400f, -400f, 2320f, 1480f)
+        maskBounds: RectF = RectF(-400f, -400f, 2320f, 1480f),
+        skipStaticEyes: Boolean = false
     ) {
         val meshMap = if (layer.smartWarpEnabled) {
             layer.meshOffsets.associateBy { it.row to it.col }
@@ -728,6 +754,7 @@ object OfflineExportEngine {
 
         fun drawStrokeNormal(stroke: VectorStroke) {
             if (stroke.points.isEmpty()) return
+            if (skipStaticEyes && (stroke.id == "st_eye_l" || stroke.id == "st_eye_r")) return
             if (stroke.shapeKind == ShapeKind.TEXT) {
                 val p = resolvePt(stroke.points.first())
                 paint.style = Paint.Style.FILL
@@ -815,28 +842,129 @@ object OfflineExportEngine {
         paint: Paint,
         strokePaint: Paint
     ) {
-        if (layer.name.contains("mouth", ignoreCase = true)) {
-            val cx = 960f
-            val cy = 368f
-            paint.style = Paint.Style.FILL
-            paint.color = Color.argb(alphaInt, 153, 27, 27)
-            strokePaint.color = Color.argb(alphaInt, 15, 23, 42)
-            strokePaint.strokeWidth = 5f
-            when (activeOption) {
-                "A", "I" -> {
-                    canvas.drawOval(RectF(cx - 26f, cy - 12f, cx + 26f, cy + 18f), paint)
-                    canvas.drawOval(RectF(cx - 26f, cy - 12f, cx + 26f, cy + 18f), strokePaint)
+        strokePaint.color = Color.argb(alphaInt, 15, 23, 42)
+        strokePaint.strokeCap = Paint.Cap.ROUND
+        if (layer.name.contains("eye", ignoreCase = true)) {
+            val leftCx = 925f
+            val rightCx = 1000f
+            val cy = 305f
+
+            fun drawOpenEye(cx: Float, rx: Float = 15f, ry: Float = 20f, pupilR: Float = 10f) {
+                paint.style = Paint.Style.FILL
+                paint.color = Color.argb(alphaInt, 255, 255, 255)
+                canvas.drawOval(RectF(cx - rx, cy - ry, cx + rx, cy + ry), paint)
+                strokePaint.strokeWidth = 4f
+                canvas.drawOval(RectF(cx - rx, cy - ry, cx + rx, cy + ry), strokePaint)
+                paint.color = Color.argb(alphaInt, 15, 23, 42)
+                canvas.drawOval(RectF(cx - pupilR, cy - pupilR * 1.1f, cx + pupilR, cy + pupilR * 1.1f), paint)
+                paint.color = Color.argb(alphaInt, 255, 255, 255)
+                canvas.drawCircle(cx + 3.5f, cy - 5f, 3.8f, paint)
+            }
+
+            fun drawClosedLid(cx: Float, curveDown: Boolean = true) {
+                val path = Path().apply {
+                    moveTo(cx - 16f, cy + if (curveDown) -2f else 5f)
+                    quadTo(cx, cy + if (curveDown) 14f else -13f, cx + 16f, cy + if (curveDown) -2f else 5f)
                 }
-                "O", "U", "W" -> {
-                    canvas.drawOval(RectF(cx - 16f, cy - 14f, cx + 16f, cy + 16f), paint)
-                    canvas.drawOval(RectF(cx - 16f, cy - 14f, cx + 16f, cy + 16f), strokePaint)
+                strokePaint.strokeWidth = 6f
+                canvas.drawPath(path, strokePaint)
+            }
+
+            when {
+                activeOption.equals("Blink", ignoreCase = true) -> {
+                    drawClosedLid(leftCx, curveDown = true)
+                    drawClosedLid(rightCx, curveDown = true)
                 }
-                "E", "L", "F" -> {
-                    canvas.drawRoundRect(RectF(cx - 28f, cy - 8f, cx + 28f, cy + 10f), 8f, 8f, paint)
-                    canvas.drawRoundRect(RectF(cx - 28f, cy - 8f, cx + 28f, cy + 10f), 8f, 8f, strokePaint)
+                activeOption.equals("Half", ignoreCase = true) -> {
+                    listOf(leftCx, rightCx).forEach { cx ->
+                        paint.style = Paint.Style.FILL
+                        paint.color = Color.argb(alphaInt, 255, 255, 255)
+                        canvas.drawOval(RectF(cx - 15f, cy - 12f, cx + 15f, cy + 12f), paint)
+                        paint.color = Color.argb(alphaInt, 15, 23, 42)
+                        canvas.drawOval(RectF(cx - 8f, cy - 4f, cx + 8f, cy + 12f), paint)
+                        strokePaint.strokeWidth = 4f
+                        canvas.drawOval(RectF(cx - 15f, cy - 12f, cx + 15f, cy + 12f), strokePaint)
+                        strokePaint.strokeWidth = 5f
+                        canvas.drawLine(cx - 17f, cy - 5f, cx + 17f, cy - 5f, strokePaint)
+                    }
+                }
+                activeOption.equals("Wide", ignoreCase = true) -> {
+                    drawOpenEye(leftCx, rx = 19f, ry = 24f, pupilR = 7.5f)
+                    drawOpenEye(rightCx, rx = 19f, ry = 24f, pupilR = 7.5f)
+                }
+                activeOption.equals("Wink_L", ignoreCase = true) -> {
+                    drawClosedLid(leftCx, curveDown = false)
+                    drawOpenEye(rightCx, rx = 15f, ry = 20f, pupilR = 10f)
+                }
+                activeOption.equals("Happy", ignoreCase = true) -> {
+                    drawClosedLid(leftCx, curveDown = false)
+                    drawClosedLid(rightCx, curveDown = false)
+                }
+                activeOption.equals("Angry", ignoreCase = true) -> {
+                    drawOpenEye(leftCx, rx = 14f, ry = 17f, pupilR = 9f)
+                    drawOpenEye(rightCx, rx = 14f, ry = 17f, pupilR = 9f)
+                    strokePaint.strokeWidth = 6f
+                    canvas.drawLine(leftCx - 16f, cy - 23f, leftCx + 15f, cy - 12f, strokePaint)
+                    canvas.drawLine(rightCx - 15f, cy - 12f, rightCx + 16f, cy - 23f, strokePaint)
                 }
                 else -> {
-                    canvas.drawLine(cx - 22f, cy, cx + 22f, cy, strokePaint)
+                    drawOpenEye(leftCx)
+                    drawOpenEye(rightCx)
+                }
+            }
+        } else if (layer.name.contains("mouth", ignoreCase = true)) {
+            val cx = 962f
+            val cy = 368f
+            paint.style = Paint.Style.FILL
+            strokePaint.strokeWidth = 5f
+            when (activeOption) {
+                "A", "Mouth_A" -> {
+                    paint.color = Color.argb(alphaInt, 153, 27, 27)
+                    canvas.drawOval(RectF(cx - 28f, cy - 12f, cx + 28f, cy + 22f), paint)
+                    paint.color = Color.argb(alphaInt, 251, 113, 133)
+                    canvas.drawOval(RectF(cx - 14f, cy + 4f, cx + 14f, cy + 18f), paint)
+                    canvas.drawOval(RectF(cx - 28f, cy - 12f, cx + 28f, cy + 22f), strokePaint)
+                }
+                "I" -> {
+                    paint.color = Color.argb(alphaInt, 255, 255, 255)
+                    canvas.drawRoundRect(RectF(cx - 28f, cy - 10f, cx + 28f, cy + 10f), 10f, 10f, paint)
+                    canvas.drawRoundRect(RectF(cx - 28f, cy - 10f, cx + 28f, cy + 10f), 10f, 10f, strokePaint)
+                }
+                "O", "Mouth_O" -> {
+                    paint.color = Color.argb(alphaInt, 153, 27, 27)
+                    canvas.drawOval(RectF(cx - 18f, cy - 16f, cx + 18f, cy + 18f), paint)
+                    canvas.drawOval(RectF(cx - 18f, cy - 16f, cx + 18f, cy + 18f), strokePaint)
+                }
+                "U", "W" -> {
+                    paint.color = Color.argb(alphaInt, 153, 27, 27)
+                    canvas.drawOval(RectF(cx - 12f, cy - 11f, cx + 12f, cy + 13f), paint)
+                    canvas.drawOval(RectF(cx - 12f, cy - 11f, cx + 12f, cy + 13f), strokePaint)
+                }
+                "E", "L" -> {
+                    paint.color = Color.argb(alphaInt, 153, 27, 27)
+                    canvas.drawRoundRect(RectF(cx - 30f, cy - 9f, cx + 30f, cy + 11f), 8f, 8f, paint)
+                    paint.color = Color.argb(alphaInt, 255, 255, 255)
+                    canvas.drawLine(cx - 22f, cy - 4f, cx + 22f, cy - 4f, strokePaint)
+                    canvas.drawRoundRect(RectF(cx - 30f, cy - 9f, cx + 30f, cy + 11f), 8f, 8f, strokePaint)
+                }
+                "F" -> {
+                    paint.color = Color.argb(alphaInt, 255, 255, 255)
+                    canvas.drawRoundRect(RectF(cx - 22f, cy - 8f, cx + 22f, cy + 3f), 4f, 4f, paint)
+                    canvas.drawLine(cx - 26f, cy + 5f, cx + 26f, cy + 5f, strokePaint)
+                    strokePaint.strokeWidth = 4f
+                    canvas.drawRoundRect(RectF(cx - 22f, cy - 8f, cx + 22f, cy + 3f), 4f, 4f, strokePaint)
+                }
+                "M" -> {
+                    strokePaint.strokeWidth = 7f
+                    canvas.drawLine(cx - 26f, cy, cx + 26f, cy, strokePaint)
+                }
+                else -> {
+                    val restPath = Path().apply {
+                        moveTo(cx - 24f, cy - 2f)
+                        quadTo(cx, cy + 6f, cx + 24f, cy - 2f)
+                    }
+                    strokePaint.strokeWidth = 6f
+                    canvas.drawPath(restPath, strokePaint)
                 }
             }
         } else {
@@ -847,7 +975,6 @@ object OfflineExportEngine {
             val hy = 505f
             val r = if (activeOption == "Hand_Closed") 18f else 26f
             canvas.drawCircle(hx, hy, r, paint)
-            strokePaint.color = Color.argb(alphaInt, 15, 23, 42)
             strokePaint.strokeWidth = 5f
             canvas.drawCircle(hx, hy, r, strokePaint)
         }

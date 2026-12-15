@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.OfflinePin
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,6 +60,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -67,6 +70,8 @@ import com.example.data.ProjectEntity
 import com.example.export.ExportConfig
 import com.example.export.ExportFormat
 import com.example.export.ExportResolution
+import com.example.model.BoneSwitchTarget
+import com.example.model.LayerType
 import com.example.ui.theme.BoneRuby
 import com.example.ui.theme.CameraEmerald
 import com.example.ui.theme.ProGold
@@ -99,6 +104,7 @@ fun StudioDialogsHost(
         StudioDialog.CREATE_SMART_BONE -> CreateSmartBoneDialog(state, viewModel)
         StudioDialog.ADD_ACTION -> AddActionDialog(viewModel)
         StudioDialog.TEXT_TOOL -> TextToolDialog(viewModel)
+        StudioDialog.TIMELINE_RANGE -> TimelineRangeDialog(state, viewModel)
         StudioDialog.NONE -> Unit
     }
 }
@@ -561,22 +567,74 @@ private fun AboutDialog(viewModel: StudioViewModel) {
 
 @Composable
 private fun CreateSmartBoneDialog(state: StudioUiState, viewModel: StudioViewModel) {
+    var switchTarget by remember { mutableStateOf(BoneSwitchTarget.NONE) }
     var name by remember { mutableStateOf("Arm Bend") }
-    var minDeg by remember { mutableStateOf("-45") }
-    var maxDeg by remember { mutableStateOf("120") }
+    var minDeg by remember { mutableStateOf("0") }
+    var maxDeg by remember { mutableStateOf("180") }
+    val switchLayers = state.scene.layers.filter { it.type == LayerType.SWITCH }
+    var targetLayerId by remember { mutableStateOf(switchLayers.firstOrNull()?.id) }
     val activeBoneName = state.scene.bones.firstOrNull { it.id == state.selectedBoneId }?.name ?: "Selected Bone"
 
     AlertDialog(
         onDismissRequest = { viewModel.closeDialog() },
         containerColor = StudioPanelDark,
-        title = { Text("Create Smart Bone Action", color = ProGoldBright, fontSize = 18.sp) },
+        title = { Text("Create Smart Bone / Bone Switch", color = ProGoldBright, fontSize = 18.sp) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
                 Text("Target Bone: $activeBoneName", fontSize = 14.sp, color = VectorCyan)
+                Text("Control Mode:", fontSize = 13.sp, color = TextSecondary)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    BoneSwitchTarget.entries.forEach { target ->
+                        FilterChip(
+                            selected = switchTarget == target,
+                            onClick = {
+                                switchTarget = target
+                                name = when (target) {
+                                    BoneSwitchTarget.NONE -> "Arm Bend"
+                                    BoneSwitchTarget.ACTION -> "Action Switch"
+                                    BoneSwitchTarget.MOUTH_SYNC -> "Mouth Sync Switch"
+                                    BoneSwitchTarget.EYE -> "Eye Switch"
+                                    BoneSwitchTarget.SWITCH_LAYER -> "Layer Switch"
+                                }
+                                if (target == BoneSwitchTarget.MOUTH_SYNC) {
+                                    targetLayerId = switchLayers.firstOrNull { it.name.contains("mouth", true) }?.id ?: targetLayerId
+                                } else if (target == BoneSwitchTarget.EYE) {
+                                    targetLayerId = switchLayers.firstOrNull { it.name.contains("eye", true) }?.id ?: targetLayerId
+                                }
+                            },
+                            label = { Text(target.label, fontSize = 12.sp) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("create_sb_target_${target.name.lowercase()}")
+                        )
+                    }
+                }
+                if ((switchTarget == BoneSwitchTarget.SWITCH_LAYER || switchTarget == BoneSwitchTarget.MOUTH_SYNC || switchTarget == BoneSwitchTarget.EYE) && switchLayers.isNotEmpty()) {
+                    Text("Target Switch Layer:", fontSize = 13.sp, color = TextSecondary)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                    ) {
+                        switchLayers.forEach { swLayer ->
+                            FilterChip(
+                                selected = targetLayerId == swLayer.id,
+                                onClick = { targetLayerId = swLayer.id },
+                                label = { Text(swLayer.name, fontSize = 12.sp) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Smart Bone Name (e.g. Arm Bend)") },
+                    label = { Text("Smart Bone / Switch Name") },
                     singleLine = true
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -602,12 +660,14 @@ private fun CreateSmartBoneDialog(state: StudioUiState, viewModel: StudioViewMod
                 onClick = {
                     viewModel.createSmartBoneAction(
                         name = name,
-                        minDeg = minDeg.toFloatOrNull() ?: -45f,
-                        maxDeg = maxDeg.toFloatOrNull() ?: 120f
+                        minDeg = minDeg.toFloatOrNull() ?: 0f,
+                        maxDeg = maxDeg.toFloatOrNull() ?: 180f,
+                        switchTarget = switchTarget,
+                        targetLayerId = targetLayerId
                     )
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = ProGold, contentColor = StudioObsidian),
-                modifier = Modifier.heightIn(min = 48.dp)
+                modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_create_smart_bone_btn")
             ) { Text("Create", fontSize = 14.sp) }
         },
         dismissButton = {
@@ -676,4 +736,324 @@ private fun TextToolDialog(viewModel: StudioViewModel) {
             }
         }
     )
+}
+
+@Composable
+private fun TimelineRangeDialog(
+    state: StudioUiState,
+    viewModel: StudioViewModel
+) {
+    val scene = state.scene
+    var useSeconds by remember { mutableStateOf(true) }
+    var fps by remember { mutableStateOf(scene.fps.coerceIn(1, 120)) }
+    var infiniteExtend by remember { mutableStateOf(scene.infiniteExtend) }
+    var startText by remember {
+        mutableStateOf(
+            if (useSeconds) formatSecondsInput(scene.startFrame, fps) else scene.startFrame.toString()
+        )
+    }
+    var endText by remember {
+        mutableStateOf(
+            if (useSeconds) formatSecondsInput(scene.totalFrames, fps) else scene.totalFrames.toString()
+        )
+    }
+
+    val maxSupportedFrames = 10_000_000
+    val parsedStartFrame: Int? = if (useSeconds) {
+        startText.trim().toDoubleOrNull()?.let { (it * fps).toInt().coerceIn(0, maxSupportedFrames - 1) }
+    } else {
+        startText.trim().toIntOrNull()?.coerceIn(0, maxSupportedFrames - 1)
+    }
+    val parsedEndFrame: Int? = if (useSeconds) {
+        endText.trim().toDoubleOrNull()?.let { kotlin.math.round(it * fps).toInt().coerceIn(1, maxSupportedFrames) }
+    } else {
+        endText.trim().toIntOrNull()?.coerceIn(1, maxSupportedFrames)
+    }
+
+    val validationError: String? = when {
+        startText.isBlank() || parsedStartFrame == null -> "Enter a valid start ${if (useSeconds) "time (seconds)" else "frame"}."
+        endText.isBlank() || parsedEndFrame == null -> "You must enter an ending ${if (useSeconds) "time (seconds)" else "frame"}."
+        parsedEndFrame <= parsedStartFrame -> "Ending ${if (useSeconds) "time" else "frame"} must be greater than start."
+        else -> null
+    }
+
+    Dialog(onDismissRequest = { viewModel.closeDialog() }) {
+        Surface(
+            color = StudioPanelDark,
+            shape = RoundedCornerShape(12.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, ProGold),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("timeline_range_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(16.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.Schedule, contentDescription = null, tint = ProGold)
+                        Text("Timeline Start & End", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = ProGoldBright)
+                    }
+                    IconButton(onClick = { viewModel.closeDialog() }, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = TextSecondary)
+                    }
+                }
+
+                Text(
+                    text = "Set any Start and Ending time/frame — timeline grows to match the number you enter.",
+                    fontSize = 13.sp,
+                    color = TextSecondary
+                )
+
+                // Unit Mode Toggle: Seconds vs Frames
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = useSeconds,
+                        onClick = {
+                            if (!useSeconds) {
+                                val sf = startText.trim().toIntOrNull() ?: scene.startFrame
+                                val ef = endText.trim().toIntOrNull() ?: scene.totalFrames
+                                startText = formatSecondsInput(sf, fps)
+                                endText = formatSecondsInput(ef, fps)
+                                useSeconds = true
+                            }
+                        },
+                        label = { Text("Time (Seconds)", fontSize = 13.sp) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("tl_unit_seconds")
+                    )
+                    FilterChip(
+                        selected = !useSeconds,
+                        onClick = {
+                            if (useSeconds) {
+                                val sf = startText.trim().toDoubleOrNull()?.let { kotlin.math.round(it * fps).toInt() } ?: scene.startFrame
+                                val ef = endText.trim().toDoubleOrNull()?.let { kotlin.math.round(it * fps).toInt() } ?: scene.totalFrames
+                                startText = sf.coerceAtLeast(0).toString()
+                                endText = ef.coerceAtLeast(sf + 1).toString()
+                                useSeconds = false
+                            }
+                        },
+                        label = { Text("Frames", fontSize = 13.sp) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("tl_unit_frames")
+                    )
+                }
+
+                // Start & End Input Boxes
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = startText,
+                        onValueChange = { startText = it },
+                        label = { Text(if (useSeconds) "Start Time (s)" else "Start Frame", fontSize = 12.sp) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (useSeconds) KeyboardType.Decimal else KeyboardType.Number
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tl_start_input")
+                    )
+                    OutlinedTextField(
+                        value = endText,
+                        onValueChange = { endText = it },
+                        label = { Text(if (useSeconds) "End Time (s) *" else "End Frame *", fontSize = 12.sp) },
+                        placeholder = { Text(if (useSeconds) "e.g. 60" else "e.g. 1440") },
+                        singleLine = true,
+                        isError = endText.isBlank() || (parsedStartFrame != null && parsedEndFrame != null && parsedEndFrame <= parsedStartFrame),
+                        trailingIcon = {
+                            if (endText.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { endText = "" },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear Ending Time", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (useSeconds) KeyboardType.Decimal else KeyboardType.Number
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tl_end_input")
+                    )
+                }
+
+                // Quick Ending Presets
+                Text(
+                    text = if (useSeconds) "Quick Ending Time Presets" else "Quick Ending Frame Presets",
+                    fontSize = 13.sp,
+                    color = VectorCyan,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    if (useSeconds) {
+                        listOf(5 to "5s", 15 to "15s", 30 to "30s", 60 to "1m", 300 to "5m", 600 to "10m", 3600 to "1h").forEach { (sec, label) ->
+                            val startSec = startText.trim().toDoubleOrNull() ?: 0.0
+                            FilterChip(
+                                selected = endText.trim().toDoubleOrNull() == (startSec + sec) || endText.trim().toDoubleOrNull() == sec.toDouble(),
+                                onClick = { endText = (startSec.toInt() + sec).toString() },
+                                label = { Text(label, fontSize = 13.sp) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    } else {
+                        listOf(120, 240, 600, 1200, 3600, 10000, 50000).forEach { frames ->
+                            FilterChip(
+                                selected = parsedEndFrame == frames,
+                                onClick = { endText = frames.toString() },
+                                label = { Text("${frames}f", fontSize = 13.sp) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    }
+                }
+
+                // FPS Selector
+                Text("Frame Rate (FPS)", fontSize = 13.sp, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    listOf(12, 24, 30, 60).forEach { rate ->
+                        FilterChip(
+                            selected = fps == rate,
+                            onClick = { fps = rate },
+                            label = { Text("$rate fps", fontSize = 13.sp) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
+                }
+
+                // Infinite Auto-Extend Switch
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(StudioPanelSurface)
+                        .border(1.dp, if (infiniteExtend) ProGold else StudioBorderSubtle, RoundedCornerShape(8.dp))
+                        .clickable { infiniteExtend = !infiniteExtend }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Infinite Auto-Extend (∞)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = ProGoldBright)
+                        Text(
+                            text = "Keep expanding timeline automatically past End during playback",
+                            fontSize = 12.sp,
+                            color = TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = infiniteExtend,
+                        onCheckedChange = { infiniteExtend = it }
+                    )
+                }
+
+                if (validationError != null) {
+                    Text(
+                        text = validationError,
+                        fontSize = 13.sp,
+                        color = BoneRuby,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                } else if (parsedStartFrame != null && parsedEndFrame != null) {
+                    val durFrames = parsedEndFrame - parsedStartFrame
+                    val startSec = parsedStartFrame / fps.toFloat()
+                    val endSec = parsedEndFrame / fps.toFloat()
+                    val durSec = durFrames / fps.toFloat()
+                    Surface(
+                        color = StudioPanelElevated,
+                        shape = RoundedCornerShape(8.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, CameraEmerald.copy(alpha = 0.6f))
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = String.format(
+                                    java.util.Locale.US,
+                                    "Range: F%d (%.2fs) -> F%d (%.2fs)",
+                                    parsedStartFrame,
+                                    startSec,
+                                    parsedEndFrame,
+                                    endSec
+                                ),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = CameraEmerald
+                            )
+                            Text(
+                                text = String.format(
+                                    java.util.Locale.US,
+                                    "Length: %d frames (%.2fs @ %dfps)%s",
+                                    durFrames,
+                                    durSec,
+                                    fps,
+                                    if (infiniteExtend) " • ∞ Auto-Extend ON" else ""
+                                ),
+                                fontSize = 12.sp,
+                                color = TextPrimary
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { viewModel.closeDialog() },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) {
+                        Text("Cancel", fontSize = 14.sp)
+                    }
+                    Button(
+                        onClick = {
+                            if (parsedStartFrame != null && parsedEndFrame != null && parsedEndFrame > parsedStartFrame) {
+                                viewModel.setTimelineRange(
+                                    startFrame = parsedStartFrame,
+                                    endFrame = parsedEndFrame,
+                                    fps = fps,
+                                    infiniteExtend = infiniteExtend
+                                )
+                            }
+                        },
+                        enabled = validationError == null,
+                        colors = ButtonDefaults.buttonColors(containerColor = ProGold, contentColor = StudioObsidian),
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .heightIn(min = 48.dp)
+                            .testTag("timeline_range_apply_button")
+                    ) {
+                        Text("Apply Range", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatSecondsInput(frames: Int, fps: Int): String {
+    val sec = frames / fps.coerceAtLeast(1).toDouble()
+    return if (kotlin.math.abs(sec - kotlin.math.round(sec)) < 0.005) {
+        kotlin.math.round(sec).toInt().toString()
+    } else {
+        String.format(java.util.Locale.US, "%.2f", sec)
+    }
 }

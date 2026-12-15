@@ -16,6 +16,7 @@ import com.example.export.ExportConfig
 import com.example.export.OfflineExportEngine
 import com.example.model.AudioClip
 import com.example.model.BoneItem
+import com.example.model.BoneSwitchTarget
 import com.example.model.BooleanOp
 import com.example.model.CameraState
 import com.example.model.EasingType
@@ -29,6 +30,7 @@ import com.example.model.MeshVertexOffset
 import com.example.model.OfflineSfx
 import com.example.model.ParticleConfig
 import com.example.model.ParticlePreset
+import com.example.model.Phoneme
 import com.example.model.SceneSerializer
 import com.example.model.ShapeKind
 import com.example.model.SmartBoneAction
@@ -61,7 +63,8 @@ enum class StudioDialog {
     ABOUT,
     CREATE_SMART_BONE,
     ADD_ACTION,
-    TEXT_TOOL
+    TEXT_TOOL,
+    TIMELINE_RANGE
 }
 
 enum class SelectTargetMode(val label: String) {
@@ -109,6 +112,7 @@ data class StudioUiState(
     val lineCapRound: Boolean = true,
     val autoParentBone: Boolean = true,
     val currentFrame: Int = 0,
+    val timelineZoom: Float = 1f,
     val isPlaying: Boolean = false,
     val isLooping: Boolean = true,
     val playbackSpeed: Float = 1f,
@@ -171,10 +175,17 @@ class StudioViewModel(
 
     init {
         viewModelScope.launch {
-            val loaded = repository.ensureSeeded()
+            val rawLoaded = repository.ensureSeeded()
+            val loaded = if (rawLoaded.templateId != "blank" &&
+                rawLoaded.bones.isNotEmpty() &&
+                rawLoaded.smartBones.none { it.switchTarget != BoneSwitchTarget.NONE }
+            ) {
+                ensureCharacterBoneSwitches(rawLoaded)
+            } else rawLoaded
             _uiState.update {
                 it.copy(
                     scene = loaded,
+                    currentFrame = loaded.startFrame.coerceAtLeast(0),
                     selectedLayerId = loaded.layers.firstOrNull { l -> l.type != LayerType.GROUP }?.id ?: loaded.layers.firstOrNull()?.id,
                     selectedBoneId = loaded.bones.firstOrNull()?.id
                 )
@@ -2031,6 +2042,8 @@ class StudioViewModel(
 
     fun rotateBone(boneId: String, newAngleDeg: Float) {
         val frame = _uiState.value.currentFrame
+        var touchedActionSwitch = false
+        var liveSwitchMsg: String? = null
         updateSceneLive { sc ->
             val bones = sc.bones.map { b ->
                 if (b.id != boneId) b else {
@@ -2041,12 +2054,49 @@ class StudioViewModel(
                 }
             }
             val updatedBone = bones.firstOrNull { it.id == boneId }
+            val updatedAngle = updatedBone?.angleDeg ?: newAngleDeg
+
+            val smartBones = sc.smartBones.map { sb ->
+                if (sb.boneId != boneId) sb else {
+                    val span = (sb.maxAngleDeg - sb.minAngleDeg).coerceAtLeast(1f)
+                    val norm = ((updatedAngle - sb.minAngleDeg) / span).coerceIn(0f, 1f)
+                    sb.copy(currentValue = norm)
+                }
+            }
+
+            val switchSb = smartBones.firstOrNull { it.boneId == boneId && it.switchTarget != BoneSwitchTarget.NONE }
+            var updatedLayers = sc.layers
+            if (switchSb != null) {
+                val activeState = SceneEvaluator.resolveSwitchStateValue(switchSb, updatedAngle, sc)
+                if (activeState.isNotEmpty()) {
+                    liveSwitchMsg = "${switchSb.name}: $activeState"
+                }
+                if (switchSb.switchTarget == BoneSwitchTarget.ACTION) {
+                    touchedActionSwitch = true
+                } else if (!activeState.equals("Auto", ignoreCase = true) && activeState.isNotEmpty()) {
+                    val targetLayerId = resolveTargetSwitchLayerId(switchSb, sc)
+                    if (targetLayerId != null) {
+                        updatedLayers = sc.layers.map { l ->
+                            if (l.id == targetLayerId) l.copy(activeSwitchOption = activeState) else l
+                        }
+                    }
+                }
+            }
+
             val kfs = if (_uiState.value.autoKeyframeEnabled && updatedBone != null) {
                 upsertKeyframe(sc.keyframes, frame, TrackKind.BONE, boneId) {
                     it.copy(angleDeg = updatedBone.angleDeg)
                 }
             } else sc.keyframes
-            sc.copy(bones = bones, keyframes = kfs)
+            sc.copy(bones = bones, smartBones = smartBones, layers = updatedLayers, keyframes = kfs)
+        }
+        if (touchedActionSwitch || liveSwitchMsg != null) {
+            _uiState.update { st ->
+                st.copy(
+                    playingActionId = if (touchedActionSwitch) null else st.playingActionId,
+                    statusMessage = liveSwitchMsg ?: st.statusMessage
+                )
+            }
         }
     }
 
@@ -2405,36 +2455,245 @@ class StudioViewModel(
         }
     }
 
-    fun createSmartBoneAction(name: String, minDeg: Float, maxDeg: Float) {
-        val boneId = _uiState.value.selectedBoneId ?: _uiState.value.scene.bones.firstOrNull()?.id ?: return
-        val sb = SmartBoneAction(
+    private fun resolveTargetSwitchLayerId(sb: SmartBoneAction, sc: StudioScene): String? {
+        if (sb.targetLayerId != null && sc.layers.any { it.id == sb.targetLayerId }) {
+            return sb.targetLayerId
+        }
+        return when (sb.switchTarget) {
+            BoneSwitchTarget.MOUTH_SYNC -> sc.layers.firstOrNull { it.type == LayerType.SWITCH && it.name.contains("mouth", true) }?.id
+            BoneSwitchTarget.EYE -> sc.layers.firstOrNull { it.type == LayerType.SWITCH && it.name.contains("eye", true) }?.id
+            BoneSwitchTarget.SWITCH_LAYER -> sc.layers.firstOrNull { it.type == LayerType.SWITCH }?.id
+            else -> null
+        }
+    }
+
+    fun ensureCharacterBoneSwitches(sc: StudioScene): StudioScene {
+        val charGroupId = sc.layers.firstOrNull { it.type == LayerType.GROUP }?.id
+        var layers = sc.layers
+        var mouthLayer = layers.firstOrNull { it.type == LayerType.SWITCH && it.name.contains("mouth", true) }
+        if (mouthLayer == null) {
+            mouthLayer = StudioLayer(
+                id = "layer_mouth_sw",
+                name = "Mouth Switch (LipSync)",
+                type = LayerType.SWITCH,
+                parentGroupId = charGroupId,
+                zDepth = 0.7f,
+                switchOptions = Phoneme.entries.map { it.code },
+                activeSwitchOption = Phoneme.REST.code
+            )
+            layers = layers + mouthLayer
+        }
+        var eyeLayer = layers.firstOrNull { it.type == LayerType.SWITCH && it.name.contains("eye", true) }
+        if (eyeLayer == null) {
+            eyeLayer = StudioLayer(
+                id = "layer_eye_sw",
+                name = "Eye Switch",
+                type = LayerType.SWITCH,
+                parentGroupId = charGroupId,
+                zDepth = 0.72f,
+                switchOptions = listOf("Open", "Half", "Blink", "Wide", "Wink_L", "Happy", "Angry"),
+                activeSwitchOption = "Open"
+            )
+            layers = layers + eyeLayer
+        }
+
+        var bones = sc.bones
+        var smartBones = sc.smartBones
+
+        if (smartBones.none { it.switchTarget == BoneSwitchTarget.ACTION }) {
+            val actionBone = bones.firstOrNull { it.id == "bone_sw_action" } ?: BoneItem(
+                id = "bone_sw_action",
+                name = "SW_Action",
+                parentId = null,
+                startX = 1380f,
+                startY = 270f,
+                length = 110f,
+                angleDeg = 0f,
+                strength = 1.0f,
+                constraintEnabled = true,
+                minAngleDeg = 0f,
+                maxAngleDeg = 180f
+            ).also { bones = bones + it }
+            val actionStates = listOf("Off") + sc.actions.map { it.name }.distinct()
+            smartBones = smartBones + SmartBoneAction(
+                id = "sb_sw_action",
+                name = "Action Switch",
+                boneId = actionBone.id,
+                minAngleDeg = 0f,
+                maxAngleDeg = 180f,
+                currentValue = 0f,
+                targetDescription = "Rotate bone to switch Action (Off/Idle/Walk/Run/Jump/Talk/Blink)",
+                switchTarget = BoneSwitchTarget.ACTION,
+                switchStates = actionStates
+            )
+        }
+
+        if (smartBones.none { it.switchTarget == BoneSwitchTarget.MOUTH_SYNC }) {
+            val mouthBone = bones.firstOrNull { it.id == "bone_sw_mouth" } ?: BoneItem(
+                id = "bone_sw_mouth",
+                name = "SW_Mouth",
+                parentId = null,
+                startX = 1380f,
+                startY = 440f,
+                length = 110f,
+                angleDeg = 0f,
+                strength = 1.0f,
+                constraintEnabled = true,
+                minAngleDeg = 0f,
+                maxAngleDeg = 180f
+            ).also { bones = bones + it }
+            smartBones = smartBones + SmartBoneAction(
+                id = "sb_sw_mouth",
+                name = "Mouth Sync Switch",
+                boneId = mouthBone.id,
+                minAngleDeg = 0f,
+                maxAngleDeg = 180f,
+                currentValue = 0f,
+                targetDescription = "Rotate bone to control Mouth Sync (Auto/Rest/A/E/I/O/U/M/L/F/W)",
+                switchTarget = BoneSwitchTarget.MOUTH_SYNC,
+                targetLayerId = mouthLayer.id,
+                switchStates = listOf("Auto") + Phoneme.entries.map { it.code }
+            )
+        }
+
+        if (smartBones.none { it.switchTarget == BoneSwitchTarget.EYE }) {
+            val eyeBone = bones.firstOrNull { it.id == "bone_sw_eye" } ?: BoneItem(
+                id = "bone_sw_eye",
+                name = "SW_Eye",
+                parentId = null,
+                startX = 1380f,
+                startY = 610f,
+                length = 110f,
+                angleDeg = 0f,
+                strength = 1.0f,
+                constraintEnabled = true,
+                minAngleDeg = 0f,
+                maxAngleDeg = 180f
+            ).also { bones = bones + it }
+            smartBones = smartBones + SmartBoneAction(
+                id = "sb_sw_eye",
+                name = "Eye Switch",
+                boneId = eyeBone.id,
+                minAngleDeg = 0f,
+                maxAngleDeg = 180f,
+                currentValue = 0f,
+                targetDescription = "Rotate bone to switch Eye state (Open/Half/Blink/Wide/Wink_L/Happy/Angry)",
+                switchTarget = BoneSwitchTarget.EYE,
+                targetLayerId = eyeLayer.id,
+                switchStates = listOf("Open", "Half", "Blink", "Wide", "Wink_L", "Happy", "Angry")
+            )
+        }
+
+        return sc.copy(layers = layers, bones = bones, smartBones = smartBones)
+    }
+
+    fun setupCharacterBoneSwitches() {
+        pushSceneUpdate("Action, Mouth Sync & Eye Bone Switches Ready") { sc ->
+            ensureCharacterBoneSwitches(sc)
+        }
+    }
+
+    fun createSmartBoneAction(
+        name: String,
+        minDeg: Float,
+        maxDeg: Float,
+        switchTarget: BoneSwitchTarget = BoneSwitchTarget.NONE,
+        targetLayerId: String? = null
+    ) {
+        val scNow = _uiState.value.scene
+        val boneId = _uiState.value.selectedBoneId ?: scNow.bones.firstOrNull()?.id ?: return
+        val safeMin = minOf(minDeg, maxDeg)
+        val safeMax = maxOf(minDeg, maxDeg).coerceAtLeast(safeMin + 1f)
+        val resolvedTargetLayer = when (switchTarget) {
+            BoneSwitchTarget.MOUTH_SYNC -> targetLayerId ?: scNow.layers.firstOrNull { it.type == LayerType.SWITCH && it.name.contains("mouth", true) }?.id
+            BoneSwitchTarget.EYE -> targetLayerId ?: scNow.layers.firstOrNull { it.type == LayerType.SWITCH && it.name.contains("eye", true) }?.id
+            BoneSwitchTarget.SWITCH_LAYER -> targetLayerId ?: scNow.layers.firstOrNull { it.type == LayerType.SWITCH }?.id
+            else -> targetLayerId
+        }
+        val baseSb = SmartBoneAction(
             id = UUID.randomUUID().toString(),
-            name = name.ifBlank { "Smart Action" },
+            name = name.ifBlank {
+                if (switchTarget != BoneSwitchTarget.NONE) switchTarget.label else "Smart Action"
+            },
             boneId = boneId,
-            minAngleDeg = minDeg,
-            maxAngleDeg = maxDeg,
-            currentValue = 0.5f,
-            targetDescription = "Point movement + Layer visibility + Mouth shape"
+            minAngleDeg = safeMin,
+            maxAngleDeg = safeMax,
+            currentValue = 0f,
+            targetDescription = when (switchTarget) {
+                BoneSwitchTarget.NONE -> "Point movement + Layer visibility + Mouth shape"
+                BoneSwitchTarget.ACTION -> "Bone Switch controlling character Action"
+                BoneSwitchTarget.MOUTH_SYNC -> "Bone Switch controlling Mouth Sync phonemes"
+                BoneSwitchTarget.EYE -> "Bone Switch controlling Eye state & blink"
+                BoneSwitchTarget.SWITCH_LAYER -> "Bone Switch controlling Switch Layer"
+            },
+            switchTarget = switchTarget,
+            targetLayerId = resolvedTargetLayer
         )
-        pushSceneUpdate("Created Smart Bone '${sb.name}'") { sc ->
-            sc.copy(smartBones = sc.smartBones + sb)
+        val states = SceneEvaluator.resolveSwitchStates(baseSb, scNow)
+        val sb = baseSb.copy(switchStates = states)
+        pushSceneUpdate("Created ${if (switchTarget == BoneSwitchTarget.NONE) "Smart Bone" else "Bone Switch"} '${sb.name}'") { sc ->
+            val updatedBones = if (switchTarget != BoneSwitchTarget.NONE) {
+                sc.bones.map { b ->
+                    if (b.id == boneId) b.copy(
+                        constraintEnabled = true,
+                        minAngleDeg = safeMin,
+                        maxAngleDeg = safeMax,
+                        angleDeg = b.angleDeg.coerceIn(safeMin, safeMax),
+                        boundLayerId = null
+                    ) else b
+                }
+            } else sc.bones
+            sc.copy(bones = updatedBones, smartBones = sc.smartBones + sb)
         }
         closeDialog()
     }
 
     fun dialSmartBone(smartBoneId: String, progress: Float) {
         val p = progress.coerceIn(0f, 1f)
-        val sb = _uiState.value.scene.smartBones.firstOrNull { it.id == smartBoneId } ?: return
+        val scNow = _uiState.value.scene
+        val sb = scNow.smartBones.firstOrNull { it.id == smartBoneId } ?: return
         val angle = sb.minAngleDeg + (sb.maxAngleDeg - sb.minAngleDeg) * p
         val frame = _uiState.value.currentFrame
+        val stateLabel = if (sb.switchTarget != BoneSwitchTarget.NONE) {
+            SceneEvaluator.resolveSwitchStateValue(sb, angle, scNow)
+        } else ""
         pushSceneUpdate { sc ->
             val sbs = sc.smartBones.map { if (it.id == smartBoneId) it.copy(currentValue = p) else it }
             val bones = sc.bones.map { if (it.id == sb.boneId) it.copy(angleDeg = angle) else it }
+            var layers = sc.layers
+            if (sb.switchTarget != BoneSwitchTarget.NONE &&
+                sb.switchTarget != BoneSwitchTarget.ACTION &&
+                stateLabel.isNotEmpty() &&
+                !stateLabel.equals("Auto", ignoreCase = true)
+            ) {
+                val targetId = resolveTargetSwitchLayerId(sb, sc)
+                if (targetId != null) {
+                    layers = sc.layers.map { l -> if (l.id == targetId) l.copy(activeSwitchOption = stateLabel) else l }
+                }
+            }
             val kfs = if (_uiState.value.autoKeyframeEnabled) {
                 upsertKeyframe(sc.keyframes, frame, TrackKind.BONE, sb.boneId) { it.copy(angleDeg = angle) }
             } else sc.keyframes
-            sc.copy(smartBones = sbs, bones = bones, keyframes = kfs)
+            sc.copy(smartBones = sbs, bones = bones, layers = layers, keyframes = kfs)
         }
+        if (stateLabel.isNotEmpty()) {
+            _uiState.update { st ->
+                st.copy(
+                    playingActionId = if (sb.switchTarget == BoneSwitchTarget.ACTION) null else st.playingActionId,
+                    statusMessage = "${sb.name}: $stateLabel"
+                )
+            }
+        }
+    }
+
+    fun selectSmartBoneSwitchState(smartBoneId: String, stateIndex: Int) {
+        val sc = _uiState.value.scene
+        val sb = sc.smartBones.firstOrNull { it.id == smartBoneId } ?: return
+        val states = SceneEvaluator.resolveSwitchStates(sb, sc)
+        if (states.isEmpty()) return
+        val idx = stateIndex.coerceIn(0, states.lastIndex)
+        val p = if (states.size <= 1) 0f else idx / (states.size - 1f)
+        dialSmartBone(smartBoneId, p)
     }
 
     // Physics
@@ -2540,7 +2799,15 @@ class StudioViewModel(
     // Actions
     fun addCustomAction(name: String, durationFrames: Int = 24) {
         val action = StudioAction(UUID.randomUUID().toString(), name.ifBlank { "Custom Action" }, durationFrames, true, "CUSTOM")
-        pushSceneUpdate("Added Action '${action.name}'") { sc -> sc.copy(actions = sc.actions + action) }
+        pushSceneUpdate("Added Action '${action.name}'") { sc ->
+            val updatedSmartBones = sc.smartBones.map { sb ->
+                if (sb.switchTarget == BoneSwitchTarget.ACTION && action.name !in sb.switchStates) {
+                    val base = sb.switchStates.ifEmpty { listOf("Off") + sc.actions.map { it.name }.distinct() }
+                    sb.copy(switchStates = base + action.name)
+                } else sb
+            }
+            sc.copy(actions = sc.actions + action, smartBones = updatedSmartBones)
+        }
         closeDialog()
     }
 
@@ -2612,7 +2879,7 @@ class StudioViewModel(
             segments.forEach { seg ->
                 kfs = kfs + Keyframe(
                     id = UUID.randomUUID().toString(),
-                    frame = seg.frame.coerceIn(0, sc.totalFrames),
+                    frame = seg.frame.coerceIn(sc.startFrame.coerceAtLeast(0), sc.totalFrames.coerceAtLeast(sc.startFrame + 1)),
                     trackKind = TrackKind.SWITCH,
                     targetId = mouthLayer.id,
                     easing = EasingType.HOLD,
@@ -2629,24 +2896,81 @@ class StudioViewModel(
     }
 
     // Timeline & Keyframe Editing
-    fun setCurrentFrame(frame: Int) {
-        val maxF = _uiState.value.scene.totalFrames
-        _uiState.update { it.copy(currentFrame = frame.coerceIn(0, maxF)) }
+    fun setTimelineRange(
+        startFrame: Int,
+        endFrame: Int,
+        fps: Int = _uiState.value.scene.fps,
+        infiniteExtend: Boolean = _uiState.value.scene.infiniteExtend
+    ) {
+        val safeStart = startFrame.coerceAtLeast(0)
+        val safeEnd = endFrame.coerceAtLeast(safeStart + 1)
+        val safeFps = fps.coerceIn(1, 120)
+        val durationSec = (safeEnd - safeStart) / safeFps.toFloat()
+        val durationLabel = String.format(java.util.Locale.US, "%.2fs", durationSec)
+        pushSceneUpdate("Timeline: F$safeStart – F$safeEnd ($durationLabel @ ${safeFps}fps)") { sc ->
+            sc.copy(
+                startFrame = safeStart,
+                totalFrames = safeEnd,
+                fps = safeFps,
+                infiniteExtend = infiniteExtend
+            )
+        }
+        _uiState.update {
+            it.copy(
+                currentFrame = it.currentFrame.coerceIn(safeStart, safeEnd),
+                activeDialog = StudioDialog.NONE
+            )
+        }
     }
 
-    fun firstFrame() = setCurrentFrame(0)
+    fun toggleInfiniteTimeline() {
+        val next = !_uiState.value.scene.infiniteExtend
+        pushSceneUpdate(
+            if (next) "Infinite Timeline ON (∞) — auto-extends past end" else "Infinite Timeline OFF — stops/loops at End"
+        ) { sc ->
+            sc.copy(infiniteExtend = next)
+        }
+    }
+
+    fun setTimelineZoom(zoom: Float) {
+        _uiState.update { it.copy(timelineZoom = zoom.coerceIn(1f, 64f)) }
+    }
+
+    fun zoomTimelineBy(factor: Float) {
+        val next = (_uiState.value.timelineZoom * factor).coerceIn(1f, 64f)
+        setTimelineZoom(next)
+    }
+
+    fun resetTimelineZoom() = setTimelineZoom(1f)
+
+    fun setCurrentFrame(frame: Int) {
+        val sc = _uiState.value.scene
+        val minF = sc.startFrame.coerceAtLeast(0)
+        val maxF = sc.totalFrames.coerceAtLeast(minF + 1)
+        if (sc.infiniteExtend && frame > maxF) {
+            updateSceneLive { it.copy(totalFrames = frame) }
+            _uiState.update { it.copy(currentFrame = frame.coerceAtLeast(minF)) }
+        } else {
+            _uiState.update { it.copy(currentFrame = frame.coerceIn(minF, maxF)) }
+        }
+    }
+
+    fun firstFrame() = setCurrentFrame(_uiState.value.scene.startFrame.coerceAtLeast(0))
     fun lastFrame() = setCurrentFrame(_uiState.value.scene.totalFrames)
 
     fun prevKey() {
+        val sc = _uiState.value.scene
+        val minF = sc.startFrame.coerceAtLeast(0)
         val cur = _uiState.value.currentFrame
-        val prev = _uiState.value.scene.keyframes.map { it.frame }.filter { it < cur }.maxOrNull() ?: 0
+        val prev = sc.keyframes.map { it.frame }.filter { it in minF until cur }.maxOrNull() ?: minF
         setCurrentFrame(prev)
     }
 
     fun nextKey() {
+        val sc = _uiState.value.scene
+        val maxF = sc.totalFrames
         val cur = _uiState.value.currentFrame
-        val maxF = _uiState.value.scene.totalFrames
-        val next = _uiState.value.scene.keyframes.map { it.frame }.filter { it > cur }.minOrNull() ?: maxF
+        val next = sc.keyframes.map { it.frame }.filter { it > cur && it <= maxF }.minOrNull() ?: maxF
         setCurrentFrame(next)
     }
 
@@ -2665,25 +2989,54 @@ class StudioViewModel(
 
     fun togglePlayPause() {
         val nextPlaying = !_uiState.value.isPlaying
-        _uiState.update { it.copy(isPlaying = nextPlaying) }
+        if (nextPlaying) {
+            val st = _uiState.value
+            val startF = st.scene.startFrame.coerceAtLeast(0)
+            val endF = st.scene.totalFrames.coerceAtLeast(startF + 1)
+            val startAt = if (st.currentFrame < startF || (!st.isLooping && !st.scene.infiniteExtend && st.currentFrame >= endF)) {
+                startF
+            } else {
+                st.currentFrame
+            }
+            _uiState.update { it.copy(isPlaying = true, currentFrame = startAt) }
+        } else {
+            _uiState.update { it.copy(isPlaying = false) }
+            scheduleAutoSave(_uiState.value.scene)
+        }
         playbackJob?.cancel()
         if (nextPlaying) {
             playbackJob = viewModelScope.launch {
                 while (_uiState.value.isPlaying) {
                     val state = _uiState.value
-                    val fps = state.scene.fps.coerceAtLeast(12)
+                    val fps = state.scene.fps.coerceAtLeast(1)
                     val delayMs = ((1000f / fps) / state.playbackSpeed).toLong().coerceAtLeast(16L)
                     delay(delayMs)
-                    val cur = _uiState.value.currentFrame
-                    val total = _uiState.value.scene.totalFrames
-                    if (cur >= total) {
-                        if (_uiState.value.isLooping) {
-                            _uiState.update { it.copy(currentFrame = 0, physicsTick = it.physicsTick + 1) }
+                    val curState = _uiState.value
+                    val cur = curState.currentFrame
+                    val startF = curState.scene.startFrame.coerceAtLeast(0)
+                    val endF = curState.scene.totalFrames.coerceAtLeast(startF + 1)
+                    if (cur >= endF) {
+                        if (curState.scene.infiniteExtend) {
+                            val nextF = cur + 1
+                            _uiState.update {
+                                it.copy(
+                                    currentFrame = nextF,
+                                    physicsTick = it.physicsTick + 1,
+                                    scene = it.scene.copy(totalFrames = nextF)
+                                )
+                            }
+                        } else if (curState.isLooping) {
+                            _uiState.update { it.copy(currentFrame = startF, physicsTick = it.physicsTick + 1) }
                         } else {
                             _uiState.update { it.copy(isPlaying = false, playingActionId = null) }
                         }
                     } else {
-                        _uiState.update { it.copy(currentFrame = cur + 1, physicsTick = it.physicsTick + 1) }
+                        _uiState.update {
+                            it.copy(
+                                currentFrame = (cur + 1).coerceAtLeast(startF),
+                                physicsTick = it.physicsTick + 1
+                            )
+                        }
                     }
                 }
             }
@@ -2771,7 +3124,8 @@ class StudioViewModel(
         _uiState.update {
             it.copy(
                 scene = next,
-                currentFrame = 0,
+                currentFrame = next.startFrame.coerceAtLeast(0),
+                timelineZoom = 1f,
                 selectedLayerId = next.layers.firstOrNull()?.id,
                 selectedBoneId = next.bones.firstOrNull()?.id,
                 activeDialog = StudioDialog.NONE,
@@ -2783,13 +3137,20 @@ class StudioViewModel(
 
     fun loadProject(id: String) {
         viewModelScope.launch {
-            val loaded = repository.loadSceneById(id) ?: return@launch
+            val rawLoaded = repository.loadSceneById(id) ?: return@launch
+            val loaded = if (rawLoaded.templateId != "blank" &&
+                rawLoaded.bones.isNotEmpty() &&
+                rawLoaded.smartBones.none { it.switchTarget != BoneSwitchTarget.NONE }
+            ) {
+                ensureCharacterBoneSwitches(rawLoaded)
+            } else rawLoaded
             undoStack.clear()
             redoStack.clear()
             _uiState.update {
                 it.copy(
                     scene = loaded,
-                    currentFrame = 0,
+                    currentFrame = loaded.startFrame.coerceAtLeast(0),
+                    timelineZoom = 1f,
                     selectedLayerId = loaded.layers.firstOrNull()?.id,
                     selectedBoneId = loaded.bones.firstOrNull()?.id,
                     activeDialog = StudioDialog.NONE,

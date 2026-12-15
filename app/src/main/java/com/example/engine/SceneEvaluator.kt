@@ -1,11 +1,14 @@
 package com.example.engine
 
 import com.example.model.BoneItem
+import com.example.model.BoneSwitchTarget
 import com.example.model.CameraState
 import com.example.model.EasingType
 import com.example.model.Keyframe
+import com.example.model.LayerType
 import com.example.model.ParticlePreset
 import com.example.model.Phoneme
+import com.example.model.SmartBoneAction
 import com.example.model.StudioLayer
 import com.example.model.StudioScene
 import com.example.model.TrackKind
@@ -13,6 +16,7 @@ import com.example.model.VectorPoint
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -40,6 +44,8 @@ data class EvaluatedScene(
     val camera: CameraState,
     val bones: Map<String, EvaluatedBone>,
     val smartBoneProgress: Map<String, Float>,
+    val smartBoneSwitchStates: Map<String, String> = emptyMap(),
+    val activeActionLabel: String? = null,
     val layerOffsets: Map<String, Pair<Float, Float>>,
     val layerOpacities: Map<String, Float>,
     val activeSwitches: Map<String, String>,
@@ -48,6 +54,31 @@ data class EvaluatedScene(
 
 object SceneEvaluator {
 
+    fun resolveSwitchStates(sb: SmartBoneAction, scene: StudioScene): List<String> {
+        if (sb.switchStates.isNotEmpty()) return sb.switchStates
+        return when (sb.switchTarget) {
+            BoneSwitchTarget.NONE -> emptyList()
+            BoneSwitchTarget.ACTION -> listOf("Off") + scene.actions.map { it.name }.distinct()
+            BoneSwitchTarget.MOUTH_SYNC -> listOf("Auto") + Phoneme.entries.map { it.code }
+            BoneSwitchTarget.EYE -> listOf("Open", "Half", "Blink", "Wide", "Wink_L", "Happy", "Angry")
+            BoneSwitchTarget.SWITCH_LAYER -> {
+                val targetOpts = sb.targetLayerId?.let { lid ->
+                    scene.layers.firstOrNull { it.id == lid }?.switchOptions
+                }?.takeIf { it.isNotEmpty() }
+                targetOpts ?: listOf("State 1", "State 2", "State 3")
+            }
+        }
+    }
+
+    fun resolveSwitchStateValue(sb: SmartBoneAction, localAngleDeg: Float, scene: StudioScene): String {
+        val states = resolveSwitchStates(sb, scene)
+        if (states.isEmpty()) return ""
+        val span = (sb.maxAngleDeg - sb.minAngleDeg).coerceAtLeast(1f)
+        val norm = ((localAngleDeg - sb.minAngleDeg) / span).coerceIn(0f, 1f)
+        val idx = (norm * (states.size - 1)).roundToInt().coerceIn(0, states.lastIndex)
+        return states[idx]
+    }
+
     fun evaluate(
         scene: StudioScene,
         frame: Int,
@@ -55,19 +86,52 @@ object SceneEvaluator {
         physicsTick: Int = 0
     ): EvaluatedScene {
         val camera = evaluateCamera(scene, frame)
-        val evaluatedBones = evaluateBones(scene, frame, activeActionName)
 
-        // Smart bone normalized progress (0f..1f)
+        // Resolve Action Bone Switch first so its angle can drive Actions when playing normally
+        val actionSwitchSb = scene.smartBones.firstOrNull { it.switchTarget == BoneSwitchTarget.ACTION }
+        val boneDrivenActionName = actionSwitchSb?.let { sb ->
+            val bone = scene.bones.firstOrNull { it.id == sb.boneId } ?: return@let null
+            val kfs = scene.keyframes
+                .filter { it.trackKind == TrackKind.BONE && it.targetId == bone.id && it.angleDeg != null }
+                .sortedBy { it.frame }
+            val rawAngle = interpolateFloat(kfs, frame) { it.angleDeg } ?: bone.angleDeg
+            val clamped = if (bone.constraintEnabled) rawAngle.coerceIn(bone.minAngleDeg, bone.maxAngleDeg) else rawAngle
+            resolveSwitchStateValue(sb, clamped, scene)
+                .takeIf { !it.equals("Off", ignoreCase = true) && !it.equals("None", ignoreCase = true) }
+        }
+        val effectiveActionName = activeActionName ?: boneDrivenActionName
+        val switchControlBoneIds = scene.smartBones
+            .filter { it.switchTarget != BoneSwitchTarget.NONE }
+            .map { it.boneId }
+            .toSet()
+
+        val evaluatedBones = evaluateBones(scene, frame, effectiveActionName, switchControlBoneIds)
+
+        // Smart bone normalized progress (0f..1f) + discrete switch state resolution
         val sbProgress = mutableMapOf<String, Float>()
+        val sbSwitchStates = mutableMapOf<String, String>()
         scene.smartBones.forEach { sb ->
             val bone = evaluatedBones[sb.boneId]
-            if (bone != null) {
-                val span = (sb.maxAngleDeg - sb.minAngleDeg).coerceAtLeast(1f)
-                val norm = ((bone.localAngleDeg - sb.minAngleDeg) / span).coerceIn(0f, 1f)
-                sbProgress[sb.id] = norm
+            val span = (sb.maxAngleDeg - sb.minAngleDeg).coerceAtLeast(1f)
+            val norm = if (bone != null) {
+                ((bone.localAngleDeg - sb.minAngleDeg) / span).coerceIn(0f, 1f)
             } else {
-                sbProgress[sb.id] = sb.currentValue.coerceIn(0f, 1f)
+                sb.currentValue.coerceIn(0f, 1f)
             }
+            sbProgress[sb.id] = norm
+            if (sb.switchTarget != BoneSwitchTarget.NONE) {
+                val angle = bone?.localAngleDeg ?: (sb.minAngleDeg + span * norm)
+                val stateLabel = resolveSwitchStateValue(sb, angle, scene)
+                if (stateLabel.isNotEmpty()) {
+                    sbSwitchStates[sb.id] = stateLabel
+                }
+            }
+        }
+
+        val mouthSwitchSb = scene.smartBones.firstOrNull { it.switchTarget == BoneSwitchTarget.MOUTH_SYNC }
+        val eyeSwitchSb = scene.smartBones.firstOrNull { it.switchTarget == BoneSwitchTarget.EYE }
+        val legacyBlinkSb = scene.smartBones.firstOrNull {
+            it.switchTarget == BoneSwitchTarget.NONE && it.name.contains("blink", ignoreCase = true)
         }
 
         // Layer translations & physics simulation + opacity keyframes
@@ -99,10 +163,9 @@ object SceneEvaluator {
                 .sortedBy { it.frame }
             var opacity = interpolateFloat(opKfs, frame) { it.opacity } ?: layer.opacity
 
-            // Smart bone "Blink" drives eye opacity if applicable
-            val blinkSb = scene.smartBones.firstOrNull { it.name.contains("blink", ignoreCase = true) }
-            if (blinkSb != null && layer.name.contains("eye", ignoreCase = true)) {
-                val p = sbProgress[blinkSb.id] ?: 0f
+            // Legacy smart bone "Blink" drives non-switch eye layer opacity if no Eye Switch layer exists
+            if (legacyBlinkSb != null && layer.type != LayerType.SWITCH && layer.name.contains("eye", ignoreCase = true)) {
+                val p = sbProgress[legacyBlinkSb.id] ?: 0f
                 if (p > 0.75f) opacity *= 0.1f
             }
 
@@ -132,8 +195,8 @@ object SceneEvaluator {
             layerOffsets[layer.id] = dx to dy
             layerOpacities[layer.id] = opacity.coerceIn(0f, 1f)
 
-            // Switch layer resolution (including Lip Sync)
-            if (layer.switchOptions.isNotEmpty()) {
+            // Switch layer resolution (Bone Switch -> Keyframes -> Lip Sync -> Talk/Blink Action)
+            if (layer.switchOptions.isNotEmpty() || layer.type == LayerType.SWITCH) {
                 val swKfs = scene.keyframes
                     .filter { it.trackKind == TrackKind.SWITCH && it.targetId == layer.id && it.switchValue != null }
                     .sortedBy { it.frame }
@@ -142,20 +205,58 @@ object SceneEvaluator {
                     val activeKf = swKfs.lastOrNull { it.frame <= frame } ?: swKfs.first()
                     resolvedSwitch = activeKf.switchValue ?: resolvedSwitch
                 }
-                if (layer.name.contains("mouth", ignoreCase = true) && scene.lipSyncSegments.isNotEmpty()) {
-                    val seg = scene.lipSyncSegments.sortedBy { it.frame }.lastOrNull { it.frame <= frame }
-                    if (seg != null && activeActionName != "Talk") {
-                        resolvedSwitch = seg.phoneme.code
+
+                val customLayerSb = scene.smartBones.firstOrNull {
+                    it.switchTarget == BoneSwitchTarget.SWITCH_LAYER && it.targetLayerId == layer.id
+                }
+                if (customLayerSb != null) {
+                    val swVal = sbSwitchStates[customLayerSb.id]
+                    if (!swVal.isNullOrEmpty() && !swVal.equals("Auto", ignoreCase = true)) {
+                        resolvedSwitch = swVal
                     }
                 }
-                if (activeActionName == "Talk" && layer.name.contains("mouth", ignoreCase = true)) {
-                    val mouthCycle = listOf(Phoneme.REST, Phoneme.A, Phoneme.O, Phoneme.E, Phoneme.M, Phoneme.A, Phoneme.U)
-                    resolvedSwitch = mouthCycle[(frame / 3) % mouthCycle.size].code
+
+                val isMouthLayer = mouthSwitchSb?.targetLayerId == layer.id || layer.name.contains("mouth", ignoreCase = true)
+                if (isMouthLayer) {
+                    val mouthBoneState = mouthSwitchSb?.let { sbSwitchStates[it.id] }
+                    if (!mouthBoneState.isNullOrEmpty() && !mouthBoneState.equals("Auto", ignoreCase = true)) {
+                        resolvedSwitch = mouthBoneState
+                    } else {
+                        if (scene.lipSyncSegments.isNotEmpty() && effectiveActionName != "Talk") {
+                            val seg = scene.lipSyncSegments.sortedBy { it.frame }.lastOrNull { it.frame <= frame }
+                            if (seg != null) {
+                                resolvedSwitch = seg.phoneme.code
+                            }
+                        }
+                        if (effectiveActionName == "Talk") {
+                            val mouthCycle = listOf(Phoneme.REST, Phoneme.A, Phoneme.O, Phoneme.E, Phoneme.M, Phoneme.A, Phoneme.U)
+                            resolvedSwitch = mouthCycle[(frame / 3) % mouthCycle.size].code
+                        }
+                    }
                 }
+
+                val isEyeLayer = eyeSwitchSb?.targetLayerId == layer.id || layer.name.contains("eye", ignoreCase = true)
+                if (isEyeLayer) {
+                    val eyeBoneState = eyeSwitchSb?.let { sbSwitchStates[it.id] }
+                    if (effectiveActionName == "Blink") {
+                        val cycle = frame % 24
+                        resolvedSwitch = when {
+                            cycle in 9..11 || cycle == 15 -> "Half"
+                            cycle in 12..14 -> "Blink"
+                            else -> eyeBoneState ?: "Open"
+                        }
+                    } else if (!eyeBoneState.isNullOrEmpty()) {
+                        resolvedSwitch = eyeBoneState
+                    } else if (legacyBlinkSb != null) {
+                        val p = sbProgress[legacyBlinkSb.id] ?: 0f
+                        if (p > 0.75f) resolvedSwitch = "Blink"
+                    }
+                }
+
                 activeSwitches[layer.id] = resolvedSwitch
             }
 
-            if (layer.type == com.example.model.LayerType.PARTICLE && layer.visible) {
+            if (layer.type == LayerType.PARTICLE && layer.visible) {
                 particlesByLayer[layer.id] = evaluateParticles(layer, frame, scene.fps)
             }
         }
@@ -165,6 +266,8 @@ object SceneEvaluator {
             camera = camera,
             bones = evaluatedBones,
             smartBoneProgress = sbProgress,
+            smartBoneSwitchStates = sbSwitchStates,
+            activeActionLabel = effectiveActionName,
             layerOffsets = layerOffsets,
             layerOpacities = layerOpacities,
             activeSwitches = activeSwitches,
@@ -189,7 +292,8 @@ object SceneEvaluator {
     private fun evaluateBones(
         scene: StudioScene,
         frame: Int,
-        activeActionName: String?
+        activeActionName: String?,
+        switchControlBoneIds: Set<String>
     ): Map<String, EvaluatedBone> {
         val result = linkedMapOf<String, EvaluatedBone>()
         val boneById = scene.bones.associateBy { it.id }
@@ -200,8 +304,8 @@ object SceneEvaluator {
                 .sortedBy { it.frame }
             var angle = interpolateFloat(kfs, frame) { it.angleDeg } ?: bone.angleDeg
 
-            // Action preset procedural modulation
-            if (activeActionName != null) {
+            // Action preset procedural modulation (skip switch-control bones so dials stay accurate)
+            if (activeActionName != null && bone.id !in switchControlBoneIds) {
                 val phase = (frame / 24f) * 2f * PI.toFloat()
                 angle += when (activeActionName) {
                     "Idle" -> sin(phase) * 4f
@@ -225,6 +329,12 @@ object SceneEvaluator {
                         bone.name.contains("Knee", true) -> 45f * abs(sin(phase))
                         else -> 0f
                     }
+                    "Talk" -> when {
+                        bone.name.contains("Head", true) -> sin(phase * 1.3f) * 5f
+                        bone.name.contains("Arm", true) -> sin(phase) * 6f
+                        else -> 0f
+                    }
+                    "Blink" -> 0f
                     else -> sin(phase) * 8f
                 }
             }
@@ -242,7 +352,6 @@ object SceneEvaluator {
             val startX = parentEval?.worldEndX ?: bone.startX
             val startY = parentEval?.worldEndY ?: bone.startY
             val worldAngle = if (parentEval != null) {
-                val delta = localAngle - (boneById[bone.id]?.angleDeg ?: localAngle)
                 localAngle + (parentEval.worldAngleDeg - (boneById[bone.parentId]?.angleDeg ?: parentEval.worldAngleDeg))
             } else {
                 localAngle

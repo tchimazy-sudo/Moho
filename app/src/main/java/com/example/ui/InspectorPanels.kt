@@ -78,6 +78,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.example.engine.SceneEvaluator
+import com.example.model.BoneSwitchTarget
 import com.example.model.BooleanOp
 import com.example.model.FillStyle
 import com.example.model.GroupMaskMode
@@ -824,7 +826,7 @@ private fun BonesTabContent(
             Button(
                 onClick = { viewModel.openDialog(StudioDialog.CREATE_SMART_BONE) },
                 colors = ButtonDefaults.buttonColors(containerColor = SmartBoneViolet, contentColor = Color.White),
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("create_smart_bone_btn")
             ) {
                 Text("Create Smart Bone", fontSize = 13.sp, maxLines = 1)
             }
@@ -833,6 +835,21 @@ private fun BonesTabContent(
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
             ) {
                 Text("Create Pin Bone", fontSize = 13.sp, color = ProGold, maxLines = 1)
+            }
+        }
+
+        val hasActionSw = state.scene.smartBones.any { it.switchTarget == BoneSwitchTarget.ACTION }
+        val hasMouthSw = state.scene.smartBones.any { it.switchTarget == BoneSwitchTarget.MOUTH_SYNC }
+        val hasEyeSw = state.scene.smartBones.any { it.switchTarget == BoneSwitchTarget.EYE }
+        if (!hasActionSw || !hasMouthSw || !hasEyeSw) {
+            OutlinedButton(
+                onClick = { viewModel.setupCharacterBoneSwitches() },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("setup_bone_switches_btn")
+            ) {
+                Text("Setup Action / Mouth / Eye Bone Switches", fontSize = 13.sp, color = ProGoldBright)
             }
         }
 
@@ -1003,31 +1020,87 @@ private fun BonesTabContent(
             )
         }
 
-        // Smart Bones List
+        // Smart Bones & Bone Switches List
         HorizontalDivider(color = StudioBorderSubtle)
-        Text("Smart Bones (Auto Morph Dial)", style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp), color = SmartBoneViolet)
+        Text("Bone Switches & Smart Dials", style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp), color = SmartBoneViolet)
         state.scene.smartBones.forEach { sb ->
+            val linkedBone = state.scene.bones.firstOrNull { it.id == sb.boneId }
+            val currentAngle = linkedBone?.angleDeg ?: (sb.minAngleDeg + (sb.maxAngleDeg - sb.minAngleDeg) * sb.currentValue)
+            val isSwitch = sb.switchTarget != BoneSwitchTarget.NONE
+            val states = if (isSwitch) SceneEvaluator.resolveSwitchStates(sb, state.scene) else emptyList()
+            val activeState = if (isSwitch) SceneEvaluator.resolveSwitchStateValue(sb, currentAngle, state.scene) else ""
+            val accent = when (sb.switchTarget) {
+                BoneSwitchTarget.ACTION -> ProGold
+                BoneSwitchTarget.MOUTH_SYNC -> VectorCyan
+                BoneSwitchTarget.EYE -> CameraEmerald
+                BoneSwitchTarget.SWITCH_LAYER -> SmartBoneViolet
+                BoneSwitchTarget.NONE -> SmartBoneViolet
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
                     .background(StudioPanelSurface)
-                    .border(1.dp, SmartBoneViolet.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                    .padding(10.dp)
+                    .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(sb.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
-                    Text("${(sb.currentValue * 100).toInt()}%", fontSize = 13.sp, color = SmartBoneViolet)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(sb.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                        if (isSwitch) {
+                            Surface(
+                                color = accent.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(4.dp)
+                            ) {
+                                Text(
+                                    text = sb.switchTarget.label,
+                                    fontSize = 11.sp,
+                                    color = accent,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = if (isSwitch) activeState else "${(sb.currentValue * 100).toInt()}%",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = accent
+                    )
                 }
                 Text(sb.targetDescription, fontSize = 12.sp, color = TextSecondary)
                 Slider(
                     value = sb.currentValue,
                     onValueChange = { viewModel.dialSmartBone(sb.id, it) },
-                    colors = SliderDefaults.colors(thumbColor = SmartBoneViolet, activeTrackColor = SmartBoneViolet)
+                    modifier = Modifier.testTag("smart_bone_slider_${sb.id}"),
+                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
                 )
+                if (states.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                    ) {
+                        states.forEachIndexed { idx, stName ->
+                            FilterChip(
+                                selected = activeState == stName,
+                                onClick = { viewModel.selectSmartBoneSwitchState(sb.id, idx) },
+                                label = { Text(stName, fontSize = 12.sp) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("bone_switch_chip_${sb.id}_$stName"),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = accent.copy(alpha = 0.28f),
+                                    selectedLabelColor = TextPrimary
+                                )
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -1223,6 +1296,52 @@ private fun ActionsAndAudioTabContent(
             }
         }
 
+        val actionSwitchSb = state.scene.smartBones.firstOrNull { it.switchTarget == BoneSwitchTarget.ACTION }
+        if (actionSwitchSb != null) {
+            val actionBoneAngle = state.scene.bones.firstOrNull { it.id == actionSwitchSb.boneId }?.angleDeg ?: actionSwitchSb.minAngleDeg
+            val activeActionSw = SceneEvaluator.resolveSwitchStateValue(actionSwitchSb, actionBoneAngle, state.scene)
+            val actionStates = SceneEvaluator.resolveSwitchStates(actionSwitchSb, state.scene)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(StudioPanelSurface)
+                    .border(1.dp, ProGold.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Action Bone Switch: $activeActionSw", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = ProGoldBright)
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.selectBone(actionSwitchSb.boneId)
+                            viewModel.setInspectorTab(InspectorTab.BONES)
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("focus_action_switch_bone_btn")
+                    ) {
+                        Text("Bone", fontSize = 12.sp, color = ProGold)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    actionStates.forEachIndexed { idx, stName ->
+                        FilterChip(
+                            selected = activeActionSw == stName,
+                            onClick = { viewModel.selectSmartBoneSwitchState(actionSwitchSb.id, idx) },
+                            label = { Text(stName, fontSize = 12.sp) },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("actions_tab_switch_$stName")
+                        )
+                    }
+                }
+            }
+        } else {
+            OutlinedButton(
+                onClick = { viewModel.setupCharacterBoneSwitches() },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) {
+                Text("Enable Action / Mouth / Eye Bone Switches", fontSize = 13.sp, color = ProGoldBright)
+            }
+        }
+
         state.scene.actions.forEach { action ->
             val playingThis = state.playingActionId == action.id
             Row(
@@ -1263,9 +1382,61 @@ private fun ActionsAndAudioTabContent(
             }
         }
 
-        // Offline Lip Sync (Papagayo)
+        // Offline Lip Sync (Papagayo) & Mouth/Eye Bone Switches
         HorizontalDivider(color = StudioBorderSubtle)
-        Text("Lip Sync (Offline Papagayo)", style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp), color = VectorCyan)
+        Text("Lip Sync & Mouth/Eye Bone Switches", style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp), color = VectorCyan)
+        val mouthSwitchSb = state.scene.smartBones.firstOrNull { it.switchTarget == BoneSwitchTarget.MOUTH_SYNC }
+        if (mouthSwitchSb != null) {
+            val mAngle = state.scene.bones.firstOrNull { it.id == mouthSwitchSb.boneId }?.angleDeg ?: mouthSwitchSb.minAngleDeg
+            val activeMouthSw = SceneEvaluator.resolveSwitchStateValue(mouthSwitchSb, mAngle, state.scene)
+            val mouthStates = SceneEvaluator.resolveSwitchStates(mouthSwitchSb, state.scene)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Mouth Bone: $activeMouthSw", fontSize = 13.sp, color = VectorCyan)
+                OutlinedButton(
+                    onClick = {
+                        viewModel.selectBone(mouthSwitchSb.boneId)
+                        viewModel.setInspectorTab(InspectorTab.BONES)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Bone", fontSize = 12.sp, color = VectorCyan) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                mouthStates.forEachIndexed { idx, ph ->
+                    FilterChip(
+                        selected = activeMouthSw == ph,
+                        onClick = { viewModel.selectSmartBoneSwitchState(mouthSwitchSb.id, idx) },
+                        label = { Text(ph, fontSize = 12.sp) },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("mouth_switch_chip_$ph")
+                    )
+                }
+            }
+        }
+        val eyeSwitchSb = state.scene.smartBones.firstOrNull { it.switchTarget == BoneSwitchTarget.EYE }
+        if (eyeSwitchSb != null) {
+            val eAngle = state.scene.bones.firstOrNull { it.id == eyeSwitchSb.boneId }?.angleDeg ?: eyeSwitchSb.minAngleDeg
+            val activeEyeSw = SceneEvaluator.resolveSwitchStateValue(eyeSwitchSb, eAngle, state.scene)
+            val eyeStates = SceneEvaluator.resolveSwitchStates(eyeSwitchSb, state.scene)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Eye Bone: $activeEyeSw", fontSize = 13.sp, color = CameraEmerald)
+                OutlinedButton(
+                    onClick = {
+                        viewModel.selectBone(eyeSwitchSb.boneId)
+                        viewModel.setInspectorTab(InspectorTab.BONES)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Bone", fontSize = 12.sp, color = CameraEmerald) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                eyeStates.forEachIndexed { idx, eyeOpt ->
+                    FilterChip(
+                        selected = activeEyeSw == eyeOpt,
+                        onClick = { viewModel.selectSmartBoneSwitchState(eyeSwitchSb.id, idx) },
+                        label = { Text(eyeOpt, fontSize = 12.sp) },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("eye_switch_chip_$eyeOpt")
+                    )
+                }
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             Button(
                 onClick = {

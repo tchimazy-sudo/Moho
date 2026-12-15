@@ -61,6 +61,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.engine.SceneEvaluator
+import com.example.model.BoneSwitchTarget
 import com.example.model.BooleanOp
 import com.example.model.FillStyle
 import com.example.model.LayerType
@@ -230,6 +232,10 @@ fun TopMenuAndOptionsBar(
                 )
             }
             MohoMenuDropdown("Animation") { close ->
+                DropdownMenuItem(
+                    text = { Text("Timeline Start / End...", fontSize = 14.sp) },
+                    onClick = { close(); viewModel.openDialog(StudioDialog.TIMELINE_RANGE) }
+                )
                 DropdownMenuItem(
                     text = { Text("Add Keyframe at F${state.currentFrame}", fontSize = 14.sp) },
                     onClick = { close(); viewModel.addManualKeyframeAtCurrentFrame() }
@@ -576,6 +582,28 @@ private fun ToolOptionsBar(
                         }
                     )
                 }
+                val selSwitchSb = selectedBone?.let { sbBone ->
+                    state.scene.smartBones.firstOrNull { it.boneId == sbBone.id && it.switchTarget != BoneSwitchTarget.NONE }
+                }
+                if (selSwitchSb != null && selectedBone != null) {
+                    val activeSw = SceneEvaluator.resolveSwitchStateValue(selSwitchSb, selectedBone.angleDeg, state.scene)
+                    val states = SceneEvaluator.resolveSwitchStates(selSwitchSb, state.scene)
+                    Text("${selSwitchSb.name}:", fontSize = 13.sp, color = ProGoldBright)
+                    states.forEachIndexed { idx, stName ->
+                        FilterChip(
+                            selected = activeSw == stName,
+                            onClick = { viewModel.selectSmartBoneSwitchState(selSwitchSb.id, idx) },
+                            label = { Text(stName, fontSize = 13.sp) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("topbar_select_sw_${selSwitchSb.id}_$stName"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = ProGold.copy(alpha = 0.28f),
+                                selectedLabelColor = ProGoldBright
+                            )
+                        )
+                    }
+                }
             }
 
             ToolType.BONE, ToolType.BONE_STRENGTH, ToolType.PIN_BONE, ToolType.REPARENT_BONE, ToolType.SMART_BONE, ToolType.BIND_POINTS -> {
@@ -690,11 +718,33 @@ private fun ToolOptionsBar(
                             .heightIn(min = 48.dp)
                             .testTag("topbar_bone_unbind_pts_btn")
                     )
+                    val activeBoneSwitch = state.scene.smartBones.firstOrNull {
+                        it.boneId == selectedBone.id && it.switchTarget != BoneSwitchTarget.NONE
+                    }
+                    if (activeBoneSwitch != null) {
+                        val activeSw = SceneEvaluator.resolveSwitchStateValue(activeBoneSwitch, selectedBone.angleDeg, state.scene)
+                        val states = SceneEvaluator.resolveSwitchStates(activeBoneSwitch, state.scene)
+                        Text("${activeBoneSwitch.switchTarget.label}:", fontSize = 13.sp, color = ProGoldBright)
+                        states.forEachIndexed { idx, stName ->
+                            FilterChip(
+                                selected = activeSw == stName,
+                                onClick = { viewModel.selectSmartBoneSwitchState(activeBoneSwitch.id, idx) },
+                                label = { Text(stName, fontSize = 13.sp) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("topbar_bone_sw_${activeBoneSwitch.id}_$stName"),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = ProGold.copy(alpha = 0.28f),
+                                    selectedLabelColor = ProGoldBright
+                                )
+                            )
+                        }
+                    }
                     if (state.activeTool != ToolType.BIND_POINTS) {
                         FilterChip(
                             selected = false,
                             onClick = { viewModel.openDialog(StudioDialog.CREATE_SMART_BONE) },
-                            label = { Text("+ Smart Bone", fontSize = 14.sp) },
+                            label = { Text("+ Smart Bone / Switch", fontSize = 14.sp) },
                             modifier = Modifier.heightIn(min = 48.dp)
                         )
                     }
