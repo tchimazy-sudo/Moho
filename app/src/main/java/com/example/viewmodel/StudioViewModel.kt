@@ -58,6 +58,23 @@ enum class StudioDialog {
     TEXT_TOOL
 }
 
+enum class SelectTargetMode(val label: String) {
+    AUTO("Auto"),
+    SHAPE("Shape"),
+    POINT("Nearest Pt"),
+    ALL("Select All"),
+    REF_PIC("Ref Pic")
+}
+
+enum class SelectHitResult {
+    NONE,
+    BONE,
+    POINT,
+    SHAPE,
+    ALL,
+    REF_PIC
+}
+
 data class StudioUiState(
     val scene: StudioScene = SceneSerializer.createStarterScene("hero_rig"),
     val showSplash: Boolean = true,
@@ -103,10 +120,18 @@ data class StudioUiState(
     val lastAutoSaveLabel: String = "Local Auto-Save Ready",
     val pendingTextPos: Pair<Float, Float>? = null,
     val selectedStrokeId: String? = null,
+    val selectedStrokeIds: Set<String> = emptySet(),
     val selectedPointIndex: Int? = null,
+    val selectAllActive: Boolean = false,
+    val selectMode: SelectTargetMode = SelectTargetMode.AUTO,
     val referenceImageUri: String? = null,
     val referenceOpacity: Float = 0.35f,
-    val showReferenceImage: Boolean = true
+    val showReferenceImage: Boolean = true,
+    val referenceSelected: Boolean = false,
+    val referenceOffsetX: Float = 0f,
+    val referenceOffsetY: Float = 0f,
+    val referenceScale: Float = 1f,
+    val referenceRotationDeg: Float = 0f
 )
 
 class StudioViewModel(
@@ -318,7 +343,10 @@ class StudioViewModel(
             it.copy(
                 selectedBoneId = id,
                 selectedStrokeId = null,
-                selectedPointIndex = null
+                selectedStrokeIds = emptySet(),
+                selectedPointIndex = null,
+                selectAllActive = false,
+                referenceSelected = false
             )
         }
     }
@@ -328,8 +356,67 @@ class StudioViewModel(
             it.copy(
                 selectedBoneId = null,
                 selectedStrokeId = null,
-                selectedPointIndex = null
+                selectedStrokeIds = emptySet(),
+                selectedPointIndex = null,
+                selectAllActive = false,
+                referenceSelected = false,
+                selectMode = if (it.selectMode == SelectTargetMode.ALL) SelectTargetMode.AUTO else it.selectMode
             )
+        }
+    }
+
+    fun setSelectMode(mode: SelectTargetMode) {
+        if (mode == SelectTargetMode.ALL) {
+            selectAllVectors()
+            return
+        }
+        _uiState.update { st ->
+            val refAvail = st.referenceImageUri != null && st.showReferenceImage
+            st.copy(
+                selectMode = mode,
+                selectAllActive = false,
+                referenceSelected = if (mode == SelectTargetMode.REF_PIC) refAvail else false,
+                selectedBoneId = if (mode == SelectTargetMode.REF_PIC) null else st.selectedBoneId,
+                selectedStrokeId = if (mode == SelectTargetMode.REF_PIC) null else st.selectedStrokeId,
+                selectedStrokeIds = if (mode == SelectTargetMode.REF_PIC) emptySet() else st.selectedStrokeIds,
+                selectedPointIndex = if (mode == SelectTargetMode.REF_PIC) null else st.selectedPointIndex,
+                statusMessage = when (mode) {
+                    SelectTargetMode.SHAPE -> "Select Shape mode — tap & drag any shape"
+                    SelectTargetMode.POINT -> "Nearest Point mode — tap & drag nearest point"
+                    SelectTargetMode.REF_PIC -> if (refAvail) "Reference Picture selected — drag, scale, rotate" else "Load a Ref Pic first"
+                    else -> null
+                }
+            )
+        }
+    }
+
+    fun selectAllVectors() {
+        val st = _uiState.value
+        val allIds = st.scene.layers
+            .filter { it.visible && !it.locked && it.type == LayerType.VECTOR }
+            .flatMap { it.strokes }
+            .map { it.id }
+            .toSet()
+        _uiState.update {
+            it.copy(
+                activeTool = ToolType.SELECT,
+                selectMode = SelectTargetMode.ALL,
+                selectAllActive = true,
+                selectedStrokeIds = allIds,
+                selectedStrokeId = allIds.firstOrNull(),
+                selectedPointIndex = null,
+                selectedBoneId = null,
+                referenceSelected = false,
+                statusMessage = "Selected all (${allIds.size} shapes/strokes) — drag to move"
+            )
+        }
+    }
+
+    fun toggleSelectAll() {
+        if (_uiState.value.selectAllActive) {
+            clearSelection()
+        } else {
+            selectAllVectors()
         }
     }
 
@@ -359,7 +446,66 @@ class StudioViewModel(
             it.copy(
                 referenceImageUri = uri?.toString(),
                 showReferenceImage = uri != null,
-                statusMessage = if (uri != null) "Reference picture loaded offline" else "Reference picture cleared"
+                referenceSelected = uri != null,
+                referenceOffsetX = 0f,
+                referenceOffsetY = 0f,
+                referenceScale = 1f,
+                referenceRotationDeg = 0f,
+                statusMessage = if (uri != null) "Reference picture loaded — drag or use handles to adjust" else "Reference picture cleared"
+            )
+        }
+    }
+
+    fun selectReferenceImage(selected: Boolean = true) {
+        _uiState.update { st ->
+            if (st.referenceImageUri == null) return@update st
+            st.copy(
+                showReferenceImage = if (selected) true else st.showReferenceImage,
+                referenceSelected = selected,
+                selectAllActive = false,
+                selectedBoneId = if (selected) null else st.selectedBoneId,
+                selectedStrokeId = if (selected) null else st.selectedStrokeId,
+                selectedStrokeIds = if (selected) emptySet() else st.selectedStrokeIds,
+                selectedPointIndex = if (selected) null else st.selectedPointIndex
+            )
+        }
+    }
+
+    fun moveReferenceImage(dx: Float, dy: Float) {
+        _uiState.update {
+            it.copy(
+                referenceOffsetX = (it.referenceOffsetX + dx).coerceIn(-1600f, 1600f),
+                referenceOffsetY = (it.referenceOffsetY + dy).coerceIn(-1000f, 1000f)
+            )
+        }
+    }
+
+    fun setReferenceScale(scale: Float) {
+        _uiState.update { it.copy(referenceScale = scale.coerceIn(0.15f, 4.0f)) }
+    }
+
+    fun scaleReferenceImage(factor: Float) {
+        _uiState.update { it.copy(referenceScale = (it.referenceScale * factor).coerceIn(0.15f, 4.0f)) }
+    }
+
+    fun setReferenceRotation(deg: Float) {
+        val norm = ((deg + 180f) % 360f + 360f) % 360f - 180f
+        _uiState.update { it.copy(referenceRotationDeg = norm) }
+    }
+
+    fun rotateReferenceImage(deltaDeg: Float) {
+        setReferenceRotation(_uiState.value.referenceRotationDeg + deltaDeg)
+    }
+
+    fun resetReferenceTransform() {
+        _uiState.update {
+            it.copy(
+                referenceOffsetX = 0f,
+                referenceOffsetY = 0f,
+                referenceScale = 1f,
+                referenceRotationDeg = 0f,
+                referenceOpacity = 0.35f,
+                statusMessage = "Reset reference picture"
             )
         }
     }
@@ -367,12 +513,18 @@ class StudioViewModel(
     fun toggleReferenceImage() {
         _uiState.update {
             if (it.referenceImageUri == null) it
-            else it.copy(showReferenceImage = !it.showReferenceImage)
+            else {
+                val nextShow = !it.showReferenceImage
+                it.copy(
+                    showReferenceImage = nextShow,
+                    referenceSelected = if (!nextShow) false else it.referenceSelected
+                )
+            }
         }
     }
 
     fun setReferenceOpacity(opacity: Float) {
-        _uiState.update { it.copy(referenceOpacity = opacity.coerceIn(0.1f, 1.0f)) }
+        _uiState.update { it.copy(referenceOpacity = opacity.coerceIn(0.08f, 1.0f)) }
     }
 
     fun cycleReferenceOpacity() {
@@ -392,6 +544,12 @@ class StudioViewModel(
             it.copy(
                 referenceImageUri = null,
                 showReferenceImage = false,
+                referenceSelected = false,
+                referenceOffsetX = 0f,
+                referenceOffsetY = 0f,
+                referenceScale = 1f,
+                referenceRotationDeg = 0f,
+                selectMode = if (it.selectMode == SelectTargetMode.REF_PIC) SelectTargetMode.AUTO else it.selectMode,
                 statusMessage = "Removed reference picture"
             )
         }
@@ -579,21 +737,10 @@ class StudioViewModel(
         addPoint(Offset(stageX, stageY))
     }
 
-    fun selectStrokeOrPoint(stageX: Float, stageY: Float): Boolean {
+    fun selectNearestPoint(stageX: Float, stageY: Float, maxDist: Float = 220f): Boolean {
         val st = _uiState.value
-        val candidateLayers = buildList {
-            st.scene.layers.firstOrNull {
-                it.id == st.selectedLayerId && it.visible && !it.locked && it.type == LayerType.VECTOR
-            }?.let { add(it) }
-            st.scene.layers.forEach { layer ->
-                if (layer.id != st.selectedLayerId && layer.visible && !layer.locked && layer.type == LayerType.VECTOR) {
-                    add(layer)
-                }
-            }
-        }
-
-        // 1. Prefer exact vector control point hit
-        var bestPointDist = 70f
+        val candidateLayers = candidateVectorLayers(st)
+        var bestDist = maxDist
         var bestLayerId: String? = null
         var bestStrokeId: String? = null
         var bestPointIndex: Int? = null
@@ -602,8 +749,8 @@ class StudioViewModel(
             layer.strokes.forEach { stroke ->
                 stroke.points.forEachIndexed { idx, pt ->
                     val d = hypot(pt.x - stageX, pt.y - stageY)
-                    if (d < bestPointDist) {
-                        bestPointDist = d
+                    if (d < bestDist) {
+                        bestDist = d
                         bestLayerId = layer.id
                         bestStrokeId = stroke.id
                         bestPointIndex = idx
@@ -612,20 +759,54 @@ class StudioViewModel(
             }
         }
 
-        if (bestLayerId != null && bestStrokeId != null && bestPointIndex != null) {
+        return if (bestLayerId != null && bestStrokeId != null && bestPointIndex != null) {
             _uiState.update {
                 it.copy(
                     selectedLayerId = bestLayerId,
                     selectedStrokeId = bestStrokeId,
+                    selectedStrokeIds = setOf(bestStrokeId!!),
                     selectedPointIndex = bestPointIndex,
-                    selectedBoneId = null
+                    selectedBoneId = null,
+                    selectAllActive = false,
+                    referenceSelected = false
                 )
             }
-            return true
+            true
+        } else false
+    }
+
+    fun selectStrokeOrPoint(
+        stageX: Float,
+        stageY: Float,
+        mode: SelectTargetMode = _uiState.value.selectMode
+    ): Boolean {
+        val st = _uiState.value
+        val candidateLayers = candidateVectorLayers(st)
+
+        // If user already has multi-selection and taps inside one of the selected strokes, keep group selection for dragging
+        if (st.selectedStrokeIds.size > 1 && mode != SelectTargetMode.POINT) {
+            val tappedInGroup = candidateLayers.any { layer ->
+                layer.strokes.any { s -> s.id in st.selectedStrokeIds && distanceToStroke(s, stageX, stageY) < 65f }
+            }
+            if (tappedInGroup) return true
         }
 
-        // 2. Otherwise check stroke segments / bounding shapes
-        var bestStrokeDist = 60f
+        if (mode == SelectTargetMode.POINT) {
+            return selectNearestPoint(stageX, stageY, maxDist = 260f)
+        }
+
+        // 1. Check exact nearest vector control point (skip if explicitly in SHAPE mode)
+        if (mode != SelectTargetMode.SHAPE) {
+            val pointRadius = if (st.selectedStrokeId != null) 70f else 55f
+            if (selectNearestPoint(stageX, stageY, maxDist = pointRadius)) {
+                return true
+            }
+        }
+
+        // 2. Check shapes / stroke segments & closed shape interiors
+        var bestStrokeDist = 85f
+        var bestLayerId: String? = null
+        var bestStrokeId: String? = null
         candidateLayers.forEach { layer ->
             layer.strokes.forEach { stroke ->
                 val d = distanceToStroke(stroke, stageX, stageY)
@@ -642,53 +823,157 @@ class StudioViewModel(
                 it.copy(
                     selectedLayerId = bestLayerId,
                     selectedStrokeId = bestStrokeId,
+                    selectedStrokeIds = setOf(bestStrokeId!!),
                     selectedPointIndex = null,
-                    selectedBoneId = null
+                    selectedBoneId = null,
+                    selectAllActive = false,
+                    referenceSelected = false
                 )
             }
             return true
         }
 
+        // 3. Fallback: grab nearest point within wider radius in AUTO mode
+        if (mode == SelectTargetMode.AUTO) {
+            return selectNearestPoint(stageX, stageY, maxDist = 150f)
+        }
+
         return false
+    }
+
+    fun selectStrokesInMarquee(minX: Float, minY: Float, maxX: Float, maxY: Float) {
+        val st = _uiState.value
+        val candidateLayers = candidateVectorLayers(st)
+        val hitIds = mutableSetOf<String>()
+        var firstHitLayerId: String? = null
+
+        candidateLayers.forEach { layer ->
+            layer.strokes.forEach { stroke ->
+                val intersects = stroke.points.any { pt ->
+                    pt.x in minX..maxX && pt.y in minY..maxY
+                } || run {
+                    if (stroke.points.isEmpty()) false
+                    else {
+                        val sMinX = stroke.points.minOf { it.x }
+                        val sMaxX = stroke.points.maxOf { it.x }
+                        val sMinY = stroke.points.minOf { it.y }
+                        val sMaxY = stroke.points.maxOf { it.y }
+                        sMaxX >= minX && sMinX <= maxX && sMaxY >= minY && sMinY <= maxY
+                    }
+                }
+                if (intersects) {
+                    hitIds.add(stroke.id)
+                    if (firstHitLayerId == null) firstHitLayerId = layer.id
+                }
+            }
+        }
+
+        _uiState.update {
+            it.copy(
+                selectedLayerId = firstHitLayerId ?: it.selectedLayerId,
+                selectedStrokeIds = hitIds,
+                selectedStrokeId = hitIds.firstOrNull(),
+                selectedPointIndex = null,
+                selectedBoneId = null,
+                selectAllActive = false,
+                referenceSelected = false,
+                statusMessage = if (hitIds.isNotEmpty()) "Selected ${hitIds.size} shapes" else it.statusMessage
+            )
+        }
     }
 
     fun moveSelectedStrokeOrPoint(dx: Float, dy: Float) {
         val st = _uiState.value
-        val layerId = st.selectedLayerId ?: return
-        val strokeId = st.selectedStrokeId ?: return
-        val layer = st.scene.layers.firstOrNull { it.id == layerId } ?: return
-        if (layer.locked) return
+        if (st.selectAllActive) {
+            moveAllVectors(dx, dy)
+            return
+        }
         val ptIndex = st.selectedPointIndex
+        val primaryStrokeId = st.selectedStrokeId
+        if (ptIndex != null && primaryStrokeId != null) {
+            val layerId = st.selectedLayerId ?: return
+            val layer = st.scene.layers.firstOrNull { it.id == layerId } ?: return
+            if (layer.locked) return
+            updateSceneLive { sc ->
+                sc.copy(layers = sc.layers.map { l ->
+                    if (l.id != layerId) l
+                    else l.copy(strokes = l.strokes.map { s ->
+                        if (s.id != primaryStrokeId || ptIndex !in s.points.indices) s
+                        else {
+                            val pts = s.points.toMutableList()
+                            val old = pts[ptIndex]
+                            pts[ptIndex] = old.copy(x = old.x + dx, y = old.y + dy)
+                            s.copy(points = pts)
+                        }
+                    })
+                })
+            }
+            return
+        }
+
+        val targetIds = st.selectedStrokeIds.ifEmpty {
+            listOfNotNull(primaryStrokeId).toSet()
+        }
+        if (targetIds.isEmpty()) return
 
         updateSceneLive { sc ->
             sc.copy(layers = sc.layers.map { l ->
-                if (l.id != layerId) l
+                if (l.locked || l.type != LayerType.VECTOR) l
                 else l.copy(strokes = l.strokes.map { s ->
-                    if (s.id != strokeId) s
-                    else if (ptIndex != null && ptIndex in s.points.indices) {
-                        val pts = s.points.toMutableList()
-                        val old = pts[ptIndex]
-                        pts[ptIndex] = old.copy(x = old.x + dx, y = old.y + dy)
-                        s.copy(points = pts)
-                    } else {
-                        s.copy(points = s.points.map { p -> p.copy(x = p.x + dx, y = p.y + dy) })
-                    }
+                    if (s.id !in targetIds) s
+                    else s.copy(points = s.points.map { p -> p.copy(x = p.x + dx, y = p.y + dy) })
                 })
             })
         }
     }
 
+    fun moveAllVectors(dx: Float, dy: Float) {
+        updateSceneLive { sc ->
+            sc.copy(layers = sc.layers.map { l ->
+                if (!l.visible || l.locked || l.type != LayerType.VECTOR) l
+                else l.copy(strokes = l.strokes.map { s ->
+                    s.copy(points = s.points.map { p -> p.copy(x = p.x + dx, y = p.y + dy) })
+                })
+            })
+        }
+    }
+
+    private fun candidateVectorLayers(st: StudioUiState): List<StudioLayer> {
+        return buildList {
+            st.scene.layers.firstOrNull {
+                it.id == st.selectedLayerId && it.visible && !it.locked && it.type == LayerType.VECTOR
+            }?.let { add(it) }
+            st.scene.layers.forEach { layer ->
+                if (layer.id != st.selectedLayerId && layer.visible && !layer.locked && layer.type == LayerType.VECTOR) {
+                    add(layer)
+                }
+            }
+        }
+    }
+
     private fun distanceToStroke(stroke: VectorStroke, px: Float, py: Float): Float {
         if (stroke.points.isEmpty()) return Float.MAX_VALUE
+        if (stroke.shapeKind == ShapeKind.TEXT) {
+            val p = stroke.points.first()
+            val fontSize = (stroke.strokeWidth * 6f).coerceIn(28f, 100f)
+            val estW = (stroke.textContent.ifBlank { "Toonzity" }.length * fontSize * 0.62f).coerceAtLeast(80f)
+            val estH = fontSize * 1.35f
+            if (px in (p.x - 24f)..(p.x + estW + 24f) && py in (p.y - 24f)..(p.y + estH + 24f)) {
+                return 0f
+            }
+            return hypot(p.x - px, p.y - py)
+        }
         if (stroke.points.size == 1) {
             val p = stroke.points.first()
             return hypot(p.x - px, p.y - py)
         }
-        if (stroke.shapeKind == ShapeKind.RECT || stroke.shapeKind == ShapeKind.ELLIPSE || stroke.shapeKind == ShapeKind.STAR) {
-            val minX = stroke.points.minOf { it.x } - 30f
-            val maxX = stroke.points.maxOf { it.x } + 30f
-            val minY = stroke.points.minOf { it.y } - 30f
-            val maxY = stroke.points.maxOf { it.y } + 30f
+        if (stroke.closed || stroke.shapeKind == ShapeKind.RECT || stroke.shapeKind == ShapeKind.ELLIPSE ||
+            stroke.shapeKind == ShapeKind.STAR || stroke.shapeKind == ShapeKind.POLYGON
+        ) {
+            val minX = stroke.points.minOf { it.x } - 28f
+            val maxX = stroke.points.maxOf { it.x } + 28f
+            val minY = stroke.points.minOf { it.y } - 28f
+            val maxY = stroke.points.maxOf { it.y } + 28f
             if (px in minX..maxX && py in minY..maxY) return 0f
         }
         var minDist = Float.MAX_VALUE
@@ -715,31 +1000,41 @@ class StudioViewModel(
     }
 
     fun nudgeNearestPoint(stageX: Float, stageY: Float, dx: Float, dy: Float) {
-        val layerId = _uiState.value.selectedLayerId ?: return
-        val layer = _uiState.value.scene.layers.firstOrNull { it.id == layerId } ?: return
-        if (layer.locked) return
-        var moved = false
-        val newStrokes = layer.strokes.map { stroke ->
-            var bestIdx = -1
-            var bestDist = 75f
-            stroke.points.forEachIndexed { idx, pt ->
-                val d = hypot(pt.x - stageX, pt.y - stageY)
-                if (d < bestDist) {
-                    bestDist = d
-                    bestIdx = idx
+        val st = _uiState.value
+        val candidateLayers = candidateVectorLayers(st)
+        var bestDist = 140f
+        var bestLayerId: String? = null
+        var bestStrokeId: String? = null
+        var bestIdx = -1
+
+        candidateLayers.forEach { layer ->
+            layer.strokes.forEach { stroke ->
+                stroke.points.forEachIndexed { idx, pt ->
+                    val d = hypot(pt.x - stageX, pt.y - stageY)
+                    if (d < bestDist) {
+                        bestDist = d
+                        bestLayerId = layer.id
+                        bestStrokeId = stroke.id
+                        bestIdx = idx
+                    }
                 }
             }
-            if (bestIdx >= 0 && !moved) {
-                moved = true
-                val pts = stroke.points.toMutableList()
-                val old = pts[bestIdx]
-                pts[bestIdx] = old.copy(x = old.x + dx, y = old.y + dy)
-                stroke.copy(points = pts)
-            } else stroke
         }
-        if (moved) {
+
+        if (bestLayerId != null && bestStrokeId != null && bestIdx >= 0) {
             updateSceneLive { sc ->
-                sc.copy(layers = sc.layers.map { if (it.id == layerId) it.copy(strokes = newStrokes) else it })
+                sc.copy(layers = sc.layers.map { l ->
+                    if (l.id != bestLayerId) l
+                    else l.copy(strokes = l.strokes.map { s ->
+                        if (s.id != bestStrokeId) s
+                        else {
+                            val pts = s.points.toMutableList()
+                            val old = pts[bestIdx]
+                            pts[bestIdx] = old.copy(x = old.x + dx, y = old.y + dy)
+                            s.copy(points = pts)
+                        }
+                    })
+                })
             }
         }
     }

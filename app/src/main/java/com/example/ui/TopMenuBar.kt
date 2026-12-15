@@ -1,5 +1,8 @@
 package com.example.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -76,6 +79,7 @@ import com.example.ui.theme.StudioPanelElevated
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VectorCyan
+import com.example.viewmodel.SelectTargetMode
 import com.example.viewmodel.StudioDialog
 import com.example.viewmodel.StudioUiState
 import com.example.viewmodel.StudioViewModel
@@ -378,6 +382,11 @@ private fun ToolOptionsBar(
 ) {
     val selectedBone = state.scene.bones.firstOrNull { it.id == state.selectedBoneId }
     val selectedLayer = state.scene.layers.firstOrNull { it.id == state.selectedLayerId }
+    val pickRefLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) viewModel.setReferenceImage(uri)
+    }
 
     Row(
         modifier = Modifier
@@ -402,6 +411,44 @@ private fun ToolOptionsBar(
         }
 
         when (state.activeTool) {
+            ToolType.SELECT -> {
+                SelectTargetMode.entries.forEach { mode ->
+                    val isSelected = when (mode) {
+                        SelectTargetMode.ALL -> state.selectAllActive
+                        SelectTargetMode.REF_PIC -> state.referenceSelected
+                        else -> !state.selectAllActive && state.selectMode == mode
+                    }
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = {
+                            if (mode == SelectTargetMode.REF_PIC && state.referenceImageUri == null) {
+                                pickRefLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            } else {
+                                viewModel.setSelectMode(mode)
+                            }
+                        },
+                        label = { Text(mode.label, fontSize = 14.sp) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("select_mode_${mode.name.lowercase()}"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = ProGold.copy(alpha = 0.22f),
+                            selectedLabelColor = ProGoldBright
+                        )
+                    )
+                }
+                if (state.selectAllActive || state.selectedStrokeIds.isNotEmpty() || state.selectedBoneId != null || state.referenceSelected) {
+                    FilterChip(
+                        selected = false,
+                        onClick = { viewModel.clearSelection() },
+                        label = { Text("Clear", fontSize = 14.sp) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("select_clear_button")
+                    )
+                }
+            }
+
             ToolType.BONE, ToolType.BONE_STRENGTH, ToolType.PIN_BONE, ToolType.REPARENT_BONE, ToolType.SMART_BONE -> {
                 Text("Auto-Parent", fontSize = 14.sp, color = TextSecondary)
                 Switch(
