@@ -2,6 +2,7 @@ package com.example.viewmodel
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.OfflineAudioEngine
@@ -100,7 +101,12 @@ data class StudioUiState(
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val lastAutoSaveLabel: String = "Local Auto-Save Ready",
-    val pendingTextPos: Pair<Float, Float>? = null
+    val pendingTextPos: Pair<Float, Float>? = null,
+    val selectedStrokeId: String? = null,
+    val selectedPointIndex: Int? = null,
+    val referenceImageUri: String? = null,
+    val referenceOpacity: Float = 0.35f,
+    val showReferenceImage: Boolean = true
 )
 
 class StudioViewModel(
@@ -142,6 +148,34 @@ class StudioViewModel(
 
     fun clearStatusMessage() {
         _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    fun beginGestureSnapshot() {
+        val current = _uiState.value.scene
+        if (undoStack.lastOrNull() != current) {
+            undoStack.addLast(current)
+            if (undoStack.size > 30) undoStack.removeFirst()
+            redoStack.clear()
+            _uiState.update {
+                it.copy(
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty()
+                )
+            }
+        }
+    }
+
+    private fun updateSceneLive(toast: String? = null, transform: (StudioScene) -> StudioScene) {
+        val next = transform(_uiState.value.scene)
+        _uiState.update {
+            it.copy(
+                scene = next,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                statusMessage = toast ?: it.statusMessage
+            )
+        }
+        scheduleAutoSave(next)
     }
 
     private fun pushSceneUpdate(toast: String? = null, transform: (StudioScene) -> StudioScene) {
@@ -280,7 +314,23 @@ class StudioViewModel(
     }
 
     fun selectBone(id: String) {
-        _uiState.update { it.copy(selectedBoneId = id) }
+        _uiState.update {
+            it.copy(
+                selectedBoneId = id,
+                selectedStrokeId = null,
+                selectedPointIndex = null
+            )
+        }
+    }
+
+    fun clearSelection() {
+        _uiState.update {
+            it.copy(
+                selectedBoneId = null,
+                selectedStrokeId = null,
+                selectedPointIndex = null
+            )
+        }
     }
 
     // View & Stage Toggles
@@ -294,8 +344,57 @@ class StudioViewModel(
         }
     }
 
+    fun zoomBy(factor: Float) {
+        _uiState.update {
+            it.copy(stageZoom = (it.stageZoom * factor).coerceIn(0.35f, 4.0f))
+        }
+    }
+
     fun resetStageView() {
         _uiState.update { it.copy(stageZoom = 1f, stagePanX = 0f, stagePanY = 0f) }
+    }
+
+    fun setReferenceImage(uri: Uri?) {
+        _uiState.update {
+            it.copy(
+                referenceImageUri = uri?.toString(),
+                showReferenceImage = uri != null,
+                statusMessage = if (uri != null) "Reference picture loaded offline" else "Reference picture cleared"
+            )
+        }
+    }
+
+    fun toggleReferenceImage() {
+        _uiState.update {
+            if (it.referenceImageUri == null) it
+            else it.copy(showReferenceImage = !it.showReferenceImage)
+        }
+    }
+
+    fun setReferenceOpacity(opacity: Float) {
+        _uiState.update { it.copy(referenceOpacity = opacity.coerceIn(0.1f, 1.0f)) }
+    }
+
+    fun cycleReferenceOpacity() {
+        _uiState.update {
+            val next = when {
+                it.referenceOpacity < 0.30f -> 0.45f
+                it.referenceOpacity < 0.60f -> 0.70f
+                it.referenceOpacity < 0.85f -> 0.90f
+                else -> 0.25f
+            }
+            it.copy(referenceOpacity = next)
+        }
+    }
+
+    fun clearReferenceImage() {
+        _uiState.update {
+            it.copy(
+                referenceImageUri = null,
+                showReferenceImage = false,
+                statusMessage = "Removed reference picture"
+            )
+        }
     }
 
     fun toggleGrid() = _uiState.update { it.copy(gridEnabled = !it.gridEnabled) }
@@ -374,17 +473,245 @@ class StudioViewModel(
         }
     }
 
+    fun addPoint(stagePt: Offset) {
+        val st = _uiState.value
+        val currentLayer = st.scene.layers.firstOrNull { it.id == st.selectedLayerId }
+        val targetLayer = if (currentLayer != null && !currentLayer.locked && currentLayer.type == LayerType.VECTOR) {
+            currentLayer
+        } else {
+            st.scene.layers.firstOrNull { !it.locked && it.type == LayerType.VECTOR }
+        }
+
+        val newPt = VectorPoint(stagePt.x, stagePt.y, curvature = 0.6f)
+        if (targetLayer == null) {
+            val newStroke = VectorStroke(
+                id = UUID.randomUUID().toString(),
+                shapeKind = ShapeKind.FREEHAND,
+                points = listOf(newPt),
+                strokeColorHex = st.strokeColorHex,
+                fillColorHex = st.fillColorHex,
+                fillSecondaryColorHex = st.fillSecondaryColorHex,
+                fillStyle = st.activeFillStyle,
+                strokeWidth = st.strokeWidth,
+                smoothness = st.smoothness,
+                lineCapRound = st.lineCapRound,
+                booleanOp = st.activeBooleanOp,
+                closed = false
+            )
+            val newLayer = StudioLayer(
+                id = UUID.randomUUID().toString(),
+                name = "Vector ${st.scene.layers.size + 1}",
+                type = LayerType.VECTOR,
+                strokes = listOf(newStroke)
+            )
+            pushSceneUpdate("Added point in new Vector Layer") { sc ->
+                sc.copy(layers = sc.layers + newLayer)
+            }
+            _uiState.update {
+                it.copy(
+                    selectedLayerId = newLayer.id,
+                    selectedStrokeId = newStroke.id,
+                    selectedPointIndex = 0,
+                    selectedBoneId = null
+                )
+            }
+            return
+        }
+
+        val selectedStroke = targetLayer.strokes.firstOrNull {
+            it.id == st.selectedStrokeId &&
+                (it.shapeKind == ShapeKind.FREEHAND || it.shapeKind == ShapeKind.LINE)
+        }
+        val appendTarget = selectedStroke ?: targetLayer.strokes.lastOrNull {
+            it.shapeKind == ShapeKind.FREEHAND || it.shapeKind == ShapeKind.LINE
+        }
+
+        if (appendTarget != null) {
+            val updatedStroke = appendTarget.copy(points = appendTarget.points + newPt)
+            val newPointIdx = updatedStroke.points.lastIndex
+            pushSceneUpdate("Added vector point") { sc ->
+                sc.copy(layers = sc.layers.map { l ->
+                    if (l.id == targetLayer.id) {
+                        l.copy(strokes = l.strokes.map { s -> if (s.id == appendTarget.id) updatedStroke else s })
+                    } else l
+                })
+            }
+            _uiState.update {
+                it.copy(
+                    selectedLayerId = targetLayer.id,
+                    selectedStrokeId = updatedStroke.id,
+                    selectedPointIndex = newPointIdx,
+                    selectedBoneId = null
+                )
+            }
+        } else {
+            val newStroke = VectorStroke(
+                id = UUID.randomUUID().toString(),
+                shapeKind = ShapeKind.FREEHAND,
+                points = listOf(newPt),
+                strokeColorHex = st.strokeColorHex,
+                fillColorHex = st.fillColorHex,
+                fillSecondaryColorHex = st.fillSecondaryColorHex,
+                fillStyle = st.activeFillStyle,
+                strokeWidth = st.strokeWidth,
+                smoothness = st.smoothness,
+                lineCapRound = st.lineCapRound,
+                booleanOp = st.activeBooleanOp,
+                closed = false
+            )
+            pushSceneUpdate("Added vector point") { sc ->
+                sc.copy(layers = sc.layers.map { l ->
+                    if (l.id == targetLayer.id) l.copy(strokes = l.strokes + newStroke) else l
+                })
+            }
+            _uiState.update {
+                it.copy(
+                    selectedLayerId = targetLayer.id,
+                    selectedStrokeId = newStroke.id,
+                    selectedPointIndex = 0,
+                    selectedBoneId = null
+                )
+            }
+        }
+    }
+
     fun addPointNearStroke(stageX: Float, stageY: Float) {
-        val layerId = _uiState.value.selectedLayerId ?: return
-        val layer = _uiState.value.scene.layers.firstOrNull { it.id == layerId } ?: return
-        if (layer.locked || layer.strokes.isEmpty()) return
-        val last = layer.strokes.last()
-        val updated = last.copy(points = last.points + VectorPoint(stageX, stageY, curvature = 0.6f))
-        pushSceneUpdate("Added vector point") { sc ->
-            sc.copy(layers = sc.layers.map {
-                if (it.id == layerId) it.copy(strokes = it.strokes.dropLast(1) + updated) else it
+        addPoint(Offset(stageX, stageY))
+    }
+
+    fun selectStrokeOrPoint(stageX: Float, stageY: Float): Boolean {
+        val st = _uiState.value
+        val candidateLayers = buildList {
+            st.scene.layers.firstOrNull {
+                it.id == st.selectedLayerId && it.visible && !it.locked && it.type == LayerType.VECTOR
+            }?.let { add(it) }
+            st.scene.layers.forEach { layer ->
+                if (layer.id != st.selectedLayerId && layer.visible && !layer.locked && layer.type == LayerType.VECTOR) {
+                    add(layer)
+                }
+            }
+        }
+
+        // 1. Prefer exact vector control point hit
+        var bestPointDist = 70f
+        var bestLayerId: String? = null
+        var bestStrokeId: String? = null
+        var bestPointIndex: Int? = null
+
+        candidateLayers.forEach { layer ->
+            layer.strokes.forEach { stroke ->
+                stroke.points.forEachIndexed { idx, pt ->
+                    val d = hypot(pt.x - stageX, pt.y - stageY)
+                    if (d < bestPointDist) {
+                        bestPointDist = d
+                        bestLayerId = layer.id
+                        bestStrokeId = stroke.id
+                        bestPointIndex = idx
+                    }
+                }
+            }
+        }
+
+        if (bestLayerId != null && bestStrokeId != null && bestPointIndex != null) {
+            _uiState.update {
+                it.copy(
+                    selectedLayerId = bestLayerId,
+                    selectedStrokeId = bestStrokeId,
+                    selectedPointIndex = bestPointIndex,
+                    selectedBoneId = null
+                )
+            }
+            return true
+        }
+
+        // 2. Otherwise check stroke segments / bounding shapes
+        var bestStrokeDist = 60f
+        candidateLayers.forEach { layer ->
+            layer.strokes.forEach { stroke ->
+                val d = distanceToStroke(stroke, stageX, stageY)
+                if (d < bestStrokeDist) {
+                    bestStrokeDist = d
+                    bestLayerId = layer.id
+                    bestStrokeId = stroke.id
+                }
+            }
+        }
+
+        if (bestLayerId != null && bestStrokeId != null) {
+            _uiState.update {
+                it.copy(
+                    selectedLayerId = bestLayerId,
+                    selectedStrokeId = bestStrokeId,
+                    selectedPointIndex = null,
+                    selectedBoneId = null
+                )
+            }
+            return true
+        }
+
+        return false
+    }
+
+    fun moveSelectedStrokeOrPoint(dx: Float, dy: Float) {
+        val st = _uiState.value
+        val layerId = st.selectedLayerId ?: return
+        val strokeId = st.selectedStrokeId ?: return
+        val layer = st.scene.layers.firstOrNull { it.id == layerId } ?: return
+        if (layer.locked) return
+        val ptIndex = st.selectedPointIndex
+
+        updateSceneLive { sc ->
+            sc.copy(layers = sc.layers.map { l ->
+                if (l.id != layerId) l
+                else l.copy(strokes = l.strokes.map { s ->
+                    if (s.id != strokeId) s
+                    else if (ptIndex != null && ptIndex in s.points.indices) {
+                        val pts = s.points.toMutableList()
+                        val old = pts[ptIndex]
+                        pts[ptIndex] = old.copy(x = old.x + dx, y = old.y + dy)
+                        s.copy(points = pts)
+                    } else {
+                        s.copy(points = s.points.map { p -> p.copy(x = p.x + dx, y = p.y + dy) })
+                    }
+                })
             })
         }
+    }
+
+    private fun distanceToStroke(stroke: VectorStroke, px: Float, py: Float): Float {
+        if (stroke.points.isEmpty()) return Float.MAX_VALUE
+        if (stroke.points.size == 1) {
+            val p = stroke.points.first()
+            return hypot(p.x - px, p.y - py)
+        }
+        if (stroke.shapeKind == ShapeKind.RECT || stroke.shapeKind == ShapeKind.ELLIPSE || stroke.shapeKind == ShapeKind.STAR) {
+            val minX = stroke.points.minOf { it.x } - 30f
+            val maxX = stroke.points.maxOf { it.x } + 30f
+            val minY = stroke.points.minOf { it.y } - 30f
+            val maxY = stroke.points.maxOf { it.y } + 30f
+            if (px in minX..maxX && py in minY..maxY) return 0f
+        }
+        var minDist = Float.MAX_VALUE
+        for (i in 0 until stroke.points.lastIndex) {
+            val a = stroke.points[i]
+            val b = stroke.points[i + 1]
+            minDist = minOf(minDist, pointToSegmentDist(px, py, a.x, a.y, b.x, b.y))
+        }
+        if (stroke.closed && stroke.points.size > 2) {
+            val a = stroke.points.last()
+            val b = stroke.points.first()
+            minDist = minOf(minDist, pointToSegmentDist(px, py, a.x, a.y, b.x, b.y))
+        }
+        return minDist
+    }
+
+    private fun pointToSegmentDist(px: Float, py: Float, x1: Float, y1: Float, x2: Float, y2: Float): Float {
+        val dx = x2 - x1
+        val dy = y2 - y1
+        val lenSq = dx * dx + dy * dy
+        if (lenSq < 0.0001f) return hypot(px - x1, py - y1)
+        val t = (((px - x1) * dx + (py - y1) * dy) / lenSq).coerceIn(0f, 1f)
+        return hypot(px - (x1 + t * dx), py - (y1 + t * dy))
     }
 
     fun nudgeNearestPoint(stageX: Float, stageY: Float, dx: Float, dy: Float) {
@@ -411,7 +738,7 @@ class StudioViewModel(
             } else stroke
         }
         if (moved) {
-            pushSceneUpdate { sc ->
+            updateSceneLive { sc ->
                 sc.copy(layers = sc.layers.map { if (it.id == layerId) it.copy(strokes = newStrokes) else it })
             }
         }
@@ -637,8 +964,12 @@ class StudioViewModel(
     }
 
     // Bones, Constraints & Smart Bones
+    fun createBone(start: Offset, end: Offset) {
+        addBone(start.x, start.y, end.x, end.y, isPin = false)
+    }
+
     fun addBone(startX: Float, startY: Float, endX: Float, endY: Float, isPin: Boolean = false) {
-        val length = if (isPin) 32f else hypot(endX - startX, endY - startY).coerceIn(45f, 360f)
+        val length = if (isPin) 32f else hypot(endX - startX, endY - startY).coerceIn(24f, 480f)
         val angleDeg = Math.toDegrees(atan2((endY - startY).toDouble(), (endX - startX).toDouble())).toFloat()
         val parentId = if (_uiState.value.autoParentBone) _uiState.value.selectedBoneId else null
         val idx = _uiState.value.scene.bones.size + 1
@@ -653,7 +984,7 @@ class StudioViewModel(
             isPin = isPin
         )
         pushSceneUpdate("Added ${bone.name}") { sc -> sc.copy(bones = sc.bones + bone) }
-        _uiState.update { it.copy(selectedBoneId = bone.id) }
+        _uiState.update { it.copy(selectedBoneId = bone.id, selectedStrokeId = null, selectedPointIndex = null) }
     }
 
     fun createPinBone() {
@@ -662,7 +993,7 @@ class StudioViewModel(
 
     fun rotateBone(boneId: String, newAngleDeg: Float) {
         val frame = _uiState.value.currentFrame
-        pushSceneUpdate { sc ->
+        updateSceneLive { sc ->
             val bones = sc.bones.map { b ->
                 if (b.id != boneId) b else {
                     val clamped = if (b.constraintEnabled) {

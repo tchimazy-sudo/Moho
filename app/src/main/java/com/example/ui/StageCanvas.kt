@@ -1,10 +1,13 @@
 package com.example.ui
 
+import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -28,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,6 +97,7 @@ import java.util.UUID
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 @Composable
@@ -120,22 +126,33 @@ fun StageCanvas(
         } else null
     }
 
+    // Zero-permission Photo Picker for offline Reference Picture
+    val refPicLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.setReferenceImage(uri)
+        }
+    }
+
     // Cache decoded local image bitmaps offline
     val decodedImages = remember(scene.layers.map { it.imageUriString }) {
         val map = mutableMapOf<String, ImageBitmap>()
         scene.layers.forEach { layer ->
             val uriStr = layer.imageUriString
             if (!uriStr.isNullOrBlank()) {
-                try {
-                    context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { stream ->
-                        BitmapFactory.decodeStream(stream)?.asImageBitmap()?.let { bmp ->
-                            map[layer.id] = bmp
-                        }
-                    }
-                } catch (_: Exception) {}
+                decodeOfflineImageBitmap(context, uriStr)?.let { bmp ->
+                    map[layer.id] = bmp
+                }
             }
         }
         map
+    }
+
+    val referenceBitmap = remember(state.referenceImageUri) {
+        state.referenceImageUri?.let { uriStr ->
+            decodeOfflineImageBitmap(context, uriStr)
+        }
     }
 
     val draftPoints = remember { mutableStateListOf<VectorPoint>() }
@@ -156,38 +173,42 @@ fun StageCanvas(
         val availW = (viewW - rulerPx).coerceAtLeast(1f)
         val availH = (viewH - rulerPx).coerceAtLeast(1f)
         val fitScale = minOf(availW / scene.stageWidth, availH / scene.stageHeight) * 0.90f
-        val totalScale = fitScale * state.stageZoom
+        val totalScale = (fitScale * state.stageZoom).coerceAtLeast(0.01f)
         val stageOriginX = rulerPx + (availW - scene.stageWidth * totalScale) / 2f + state.stagePanX
         val stageOriginY = rulerPx + (availH - scene.stageHeight * totalScale) / 2f + state.stagePanY
 
-        fun screenToStage(pt: Offset): Offset {
-            return Offset(
-                x = (pt.x - stageOriginX) / totalScale,
-                y = (pt.y - stageOriginY) / totalScale
-            )
-        }
+        // Always read live state inside pointerInput(Unit) so gestures never cancel/restart on zoom/pan/edit
+        val latestState by rememberUpdatedState(state)
+        val latestEvaluated by rememberUpdatedState(evaluated)
+        val latestTotalScale by rememberUpdatedState(totalScale)
+        val latestStageOriginX by rememberUpdatedState(stageOriginX)
+        val latestStageOriginY by rememberUpdatedState(stageOriginY)
 
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(
-                    state.activeTool,
-                    state.selectedBoneId,
-                    state.selectedLayerId,
-                    state.selectedShapeKind,
-                    state.stageZoom,
-                    state.stagePanX,
-                    state.stagePanY,
-                    scene.bones,
-                    scene.layers
-                ) {
+                .pointerInput(Unit) {
                     awaitEachGesture {
-                        val firstDown = awaitFirstDown(requireUnconsumed = false)
-                        var currentStagePt = screenToStage(firstDown.position)
-                        var prevScreenPt = firstDown.position
-                        var isMultiTouch = false
+                        fun toStage(pt: Offset): Offset {
+                            val sc = latestTotalScale
+                            return Offset(
+                                x = (pt.x - latestStageOriginX) / sc,
+                                y = (pt.y - latestStageOriginY) / sc
+                            )
+                        }
 
-                        val tool = state.activeTool
+                        var isMultiTouch = false
+                        var draggingVectorSelection = false
+                        var didDragZoom = false
+
+                        val firstDown = awaitFirstDown(requireUnconsumed = false)
+                        var currentStagePt = toStage(firstDown.position)
+                        var prevScreenPt = firstDown.position
+
+                        val downState = latestState
+                        val downEval = latestEvaluated
+                        val tool = downState.activeTool
+
                         when (tool) {
                             ToolType.DRAW, ToolType.SHAPES -> {
                                 draftPoints.clear()
@@ -197,7 +218,7 @@ fun StageCanvas(
                                 viewModel.requestTextPlacement(currentStagePt.x, currentStagePt.y)
                             }
                             ToolType.ADD_POINT -> {
-                                viewModel.addPointNearStroke(currentStagePt.x, currentStagePt.y)
+                                viewModel.addPoint(currentStagePt)
                             }
                             ToolType.FILL -> {
                                 viewModel.applyFillNearPoint(currentStagePt.x, currentStagePt.y)
@@ -209,37 +230,55 @@ fun StageCanvas(
                                 viewModel.eraseNearPoint(currentStagePt.x, currentStagePt.y)
                             }
                             ToolType.PIN_BONE -> {
-                                viewModel.addBone(currentStagePt.x, currentStagePt.y, currentStagePt.x, currentStagePt.y, isPin = true)
+                                viewModel.addBone(
+                                    currentStagePt.x,
+                                    currentStagePt.y,
+                                    currentStagePt.x,
+                                    currentStagePt.y,
+                                    isPin = true
+                                )
                             }
                             ToolType.PHYSICS -> {
-                                if (state.scene.physics.hasPin) {
+                                if (downState.scene.physics.hasPin) {
                                     viewModel.updatePhysics(pinX = currentStagePt.x, pinY = currentStagePt.y)
                                 }
                             }
-                            ToolType.BONE, ToolType.REPARENT_BONE, ToolType.BONE_STRENGTH, ToolType.SMART_BONE, ToolType.SELECT -> {
-                                val hitBone = evaluated.bones.values.minByOrNull { eb ->
-                                    minOf(
-                                        hypot(eb.worldEndX - currentStagePt.x, eb.worldEndY - currentStagePt.y),
-                                        hypot((eb.worldStartX + eb.worldEndX) / 2f - currentStagePt.x, (eb.worldStartY + eb.worldEndY) / 2f - currentStagePt.y)
-                                    )
-                                }?.takeIf { eb ->
-                                    minOf(
-                                        hypot(eb.worldEndX - currentStagePt.x, eb.worldEndY - currentStagePt.y),
-                                        hypot((eb.worldStartX + eb.worldEndX) / 2f - currentStagePt.x, (eb.worldStartY + eb.worldEndY) / 2f - currentStagePt.y)
-                                    ) < 110f
-                                }
-                                if (tool == ToolType.REPARENT_BONE && hitBone != null && state.selectedBoneId != null) {
-                                    viewModel.reparentBone(state.selectedBoneId, hitBone.bone.id)
-                                } else if (hitBone != null) {
+                            ToolType.TRANSFORM_POINTS, ToolType.CURVATURE -> {
+                                viewModel.beginGestureSnapshot()
+                            }
+                            ToolType.BONE -> {
+                                // Start creating a new bone on drag; if tapped without dragging > 10px, up handler can select bone
+                                creatingBoneStart = currentStagePt
+                                creatingBoneEnd = currentStagePt
+                            }
+                            ToolType.SELECT -> {
+                                val hitBone = findNearestBone(downEval, currentStagePt, maxDist = 90f)
+                                if (hitBone != null) {
+                                    viewModel.beginGestureSnapshot()
                                     draggingBoneId = hitBone.bone.id
                                     viewModel.selectBone(hitBone.bone.id)
-                                } else if (tool == ToolType.BONE) {
-                                    creatingBoneStart = currentStagePt
-                                    creatingBoneEnd = currentStagePt
+                                } else {
+                                    val hitVector = viewModel.selectStrokeOrPoint(currentStagePt.x, currentStagePt.y)
+                                    if (hitVector) {
+                                        viewModel.beginGestureSnapshot()
+                                        draggingVectorSelection = true
+                                    } else {
+                                        viewModel.clearSelection()
+                                    }
+                                }
+                            }
+                            ToolType.REPARENT_BONE, ToolType.BONE_STRENGTH, ToolType.SMART_BONE -> {
+                                val hitBone = findNearestBone(downEval, currentStagePt, maxDist = 110f)
+                                if (tool == ToolType.REPARENT_BONE && hitBone != null && downState.selectedBoneId != null) {
+                                    viewModel.reparentBone(downState.selectedBoneId, hitBone.bone.id)
+                                } else if (hitBone != null) {
+                                    viewModel.beginGestureSnapshot()
+                                    draggingBoneId = hitBone.bone.id
+                                    viewModel.selectBone(hitBone.bone.id)
                                 }
                             }
                             ToolType.SMART_WARP -> {
-                                val selLayer = scene.layers.firstOrNull { it.id == state.selectedLayerId }
+                                val selLayer = downState.scene.layers.firstOrNull { it.id == downState.selectedLayerId }
                                 if (selLayer != null && selLayer.smartWarpEnabled) {
                                     val cellW = 1000f / 8f
                                     val cellH = 720f / 8f
@@ -254,46 +293,64 @@ fun StageCanvas(
                         do {
                             val event = awaitPointerEvent()
                             val pressed = event.changes.filter { it.pressed }
+                            val liveState = latestState
+                            val liveEval = latestEvaluated
+                            val liveScale = latestTotalScale
+
                             if (pressed.size >= 2) {
                                 isMultiTouch = true
+                                draggingVectorSelection = false
                                 draftPoints.clear()
                                 creatingBoneStart = null
                                 creatingBoneEnd = null
                                 draggingBoneId = null
+                                draggingMeshCell = null
+
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
+                                val safeZoom = if (zoomChange.isFinite() && zoomChange > 0f) {
+                                    liveState.stageZoom * zoomChange
+                                } else {
+                                    liveState.stageZoom
+                                }
+                                val safePanX = if (panChange.x.isFinite()) liveState.stagePanX + panChange.x else liveState.stagePanX
+                                val safePanY = if (panChange.y.isFinite()) liveState.stagePanY + panChange.y else liveState.stagePanY
                                 viewModel.setStageTransform(
-                                    zoom = state.stageZoom * zoomChange,
-                                    panX = state.stagePanX + panChange.x,
-                                    panY = state.stagePanY + panChange.y
+                                    zoom = safeZoom,
+                                    panX = safePanX,
+                                    panY = safePanY
                                 )
                                 event.changes.forEach { it.consume() }
                             } else if (pressed.size == 1 && !isMultiTouch) {
                                 val change = pressed.first()
                                 val deltaScreen = change.position - prevScreenPt
                                 prevScreenPt = change.position
-                                currentStagePt = screenToStage(change.position)
+                                currentStagePt = toStage(change.position)
 
                                 when (tool) {
                                     ToolType.HAND -> {
                                         viewModel.setStageTransform(
-                                            zoom = state.stageZoom,
-                                            panX = state.stagePanX + deltaScreen.x,
-                                            panY = state.stagePanY + deltaScreen.y
+                                            zoom = liveState.stageZoom,
+                                            panX = liveState.stagePanX + deltaScreen.x,
+                                            panY = liveState.stagePanY + deltaScreen.y
                                         )
                                     }
                                     ToolType.ZOOM -> {
+                                        if (hypot(deltaScreen.x, deltaScreen.y) > 1.5f) {
+                                            didDragZoom = true
+                                        }
+                                        val zoomFactor = (1f - deltaScreen.y * 0.005f).coerceIn(0.85f, 1.15f)
                                         viewModel.setStageTransform(
-                                            zoom = state.stageZoom * (1f + deltaScreen.y * -0.005f),
-                                            panX = state.stagePanX,
-                                            panY = state.stagePanY
+                                            zoom = liveState.stageZoom * zoomFactor,
+                                            panX = liveState.stagePanX,
+                                            panY = liveState.stagePanY
                                         )
                                     }
                                     ToolType.CAMERA -> {
                                         viewModel.updateCamera { cam ->
                                             cam.copy(
-                                                panX = cam.panX - deltaScreen.x / totalScale,
-                                                panY = cam.panY - deltaScreen.y / totalScale
+                                                panX = cam.panX - deltaScreen.x / liveScale,
+                                                panY = cam.panY - deltaScreen.y / liveScale
                                             )
                                         }
                                     }
@@ -317,14 +374,14 @@ fun StageCanvas(
                                         viewModel.nudgeNearestPoint(
                                             currentStagePt.x,
                                             currentStagePt.y,
-                                            deltaScreen.x / totalScale,
-                                            deltaScreen.y / totalScale
+                                            deltaScreen.x / liveScale,
+                                            deltaScreen.y / liveScale
                                         )
                                     }
-                                    ToolType.BONE, ToolType.SELECT, ToolType.SMART_BONE -> {
+                                    ToolType.SELECT -> {
                                         val bId = draggingBoneId
                                         if (bId != null) {
-                                            val eb = evaluated.bones[bId]
+                                            val eb = liveEval.bones[bId]
                                             if (eb != null) {
                                                 val newWorldAngle = Math.toDegrees(
                                                     atan2((currentStagePt.y - eb.worldStartY).toDouble(), (currentStagePt.x - eb.worldStartX).toDouble())
@@ -332,13 +389,34 @@ fun StageCanvas(
                                                 val parentOffset = eb.worldAngleDeg - eb.localAngleDeg
                                                 viewModel.rotateBone(bId, newWorldAngle - parentOffset)
                                             }
-                                        } else if (creatingBoneStart != null) {
+                                        } else if (draggingVectorSelection) {
+                                            viewModel.moveSelectedStrokeOrPoint(
+                                                dx = deltaScreen.x / liveScale,
+                                                dy = deltaScreen.y / liveScale
+                                            )
+                                        }
+                                    }
+                                    ToolType.BONE -> {
+                                        if (creatingBoneStart != null) {
                                             creatingBoneEnd = currentStagePt
+                                        }
+                                    }
+                                    ToolType.SMART_BONE, ToolType.BONE_STRENGTH -> {
+                                        val bId = draggingBoneId
+                                        if (bId != null) {
+                                            val eb = liveEval.bones[bId]
+                                            if (eb != null) {
+                                                val newWorldAngle = Math.toDegrees(
+                                                    atan2((currentStagePt.y - eb.worldStartY).toDouble(), (currentStagePt.x - eb.worldStartX).toDouble())
+                                                ).toFloat()
+                                                val parentOffset = eb.worldAngleDeg - eb.localAngleDeg
+                                                viewModel.rotateBone(bId, newWorldAngle - parentOffset)
+                                            }
                                         }
                                     }
                                     ToolType.SMART_WARP -> {
                                         val cell = draggingMeshCell
-                                        val selLayer = scene.layers.firstOrNull { it.id == state.selectedLayerId }
+                                        val selLayer = liveState.scene.layers.firstOrNull { it.id == liveState.selectedLayerId }
                                         if (cell != null && selLayer != null) {
                                             val existingOff = selLayer.meshOffsets.firstOrNull { it.row == cell.first && it.col == cell.second }
                                             val curDx = existingOff?.dx ?: 0f
@@ -347,8 +425,8 @@ fun StageCanvas(
                                                 selLayer.id,
                                                 cell.first,
                                                 cell.second,
-                                                (curDx + deltaScreen.x / totalScale).coerceIn(-160f, 160f),
-                                                (curDy + deltaScreen.y / totalScale).coerceIn(-160f, 160f)
+                                                (curDx + deltaScreen.x / liveScale).coerceIn(-160f, 160f),
+                                                (curDy + deltaScreen.y / liveScale).coerceIn(-160f, 160f)
                                             )
                                         }
                                     }
@@ -359,6 +437,8 @@ fun StageCanvas(
                         } while (event.changes.any { it.pressed })
 
                         // Commit gesture on finger up
+                        val upState = latestState
+                        val upEval = latestEvaluated
                         if (!isMultiTouch) {
                             if (tool == ToolType.DRAW && draftPoints.size >= 2) {
                                 viewModel.addVectorStroke(
@@ -366,21 +446,21 @@ fun StageCanvas(
                                         id = UUID.randomUUID().toString(),
                                         shapeKind = ShapeKind.FREEHAND,
                                         points = draftPoints.toList(),
-                                        strokeColorHex = state.strokeColorHex,
-                                        fillColorHex = state.fillColorHex,
-                                        fillSecondaryColorHex = state.fillSecondaryColorHex,
-                                        fillStyle = state.activeFillStyle,
-                                        strokeWidth = state.strokeWidth,
-                                        smoothness = state.smoothness,
-                                        lineCapRound = state.lineCapRound,
-                                        booleanOp = state.activeBooleanOp,
+                                        strokeColorHex = upState.strokeColorHex,
+                                        fillColorHex = upState.fillColorHex,
+                                        fillSecondaryColorHex = upState.fillSecondaryColorHex,
+                                        fillStyle = upState.activeFillStyle,
+                                        strokeWidth = upState.strokeWidth,
+                                        smoothness = upState.smoothness,
+                                        lineCapRound = upState.lineCapRound,
+                                        booleanOp = upState.activeBooleanOp,
                                         closed = false
                                     )
                                 )
                             } else if (tool == ToolType.SHAPES && draftPoints.size >= 2) {
                                 val p0 = draftPoints.first()
                                 val p1 = draftPoints.last()
-                                val pts = if (state.selectedShapeKind == ShapeKind.POLYGON) {
+                                val pts = if (upState.selectedShapeKind == ShapeKind.POLYGON) {
                                     listOf(
                                         VectorPoint(p0.x, p0.y),
                                         VectorPoint(p1.x, p0.y),
@@ -392,27 +472,38 @@ fun StageCanvas(
                                 viewModel.addVectorStroke(
                                     VectorStroke(
                                         id = UUID.randomUUID().toString(),
-                                        shapeKind = state.selectedShapeKind,
+                                        shapeKind = upState.selectedShapeKind,
                                         points = pts,
-                                        strokeColorHex = state.strokeColorHex,
-                                        fillColorHex = state.fillColorHex,
-                                        fillSecondaryColorHex = state.fillSecondaryColorHex,
-                                        fillStyle = state.activeFillStyle,
-                                        strokeWidth = state.strokeWidth,
-                                        smoothness = state.smoothness,
-                                        lineCapRound = state.lineCapRound,
-                                        booleanOp = state.activeBooleanOp,
-                                        closed = state.selectedShapeKind != ShapeKind.LINE
+                                        strokeColorHex = upState.strokeColorHex,
+                                        fillColorHex = upState.fillColorHex,
+                                        fillSecondaryColorHex = upState.fillSecondaryColorHex,
+                                        fillStyle = upState.activeFillStyle,
+                                        strokeWidth = upState.strokeWidth,
+                                        smoothness = upState.smoothness,
+                                        lineCapRound = upState.lineCapRound,
+                                        booleanOp = upState.activeBooleanOp,
+                                        closed = upState.selectedShapeKind != ShapeKind.LINE
                                     )
                                 )
                             } else if (tool == ToolType.BONE && creatingBoneStart != null && creatingBoneEnd != null) {
                                 val s = creatingBoneStart!!
                                 val e = creatingBoneEnd!!
-                                if (hypot(e.x - s.x, e.y - s.y) > 25f) {
-                                    viewModel.addBone(s.x, s.y, e.x, e.y, isPin = false)
+                                if (hypot(e.x - s.x, e.y - s.y) > 10f) {
+                                    viewModel.createBone(s, e)
+                                } else {
+                                    findNearestBone(upEval, s, maxDist = 90f)?.let { tappedBone ->
+                                        viewModel.selectBone(tappedBone.bone.id)
+                                    }
                                 }
+                            } else if (tool == ToolType.ZOOM && !didDragZoom) {
+                                viewModel.zoomBy(1.25f)
                             }
                         }
+
+                        // Reset all gesture flags cleanly on pointer-up
+                        isMultiTouch = false
+                        draggingVectorSelection = false
+                        didDragZoom = false
                         draftPoints.clear()
                         draggingBoneId = null
                         creatingBoneStart = null
@@ -479,15 +570,30 @@ fun StageCanvas(
                     )
                 }
 
+                // Offline Reference Picture for Tracing
+                if (state.showReferenceImage && referenceBitmap != null) {
+                    drawReferenceImageOnStage(
+                        bitmap = referenceBitmap,
+                        stageWidth = scene.stageWidth.toFloat(),
+                        stageHeight = scene.stageHeight.toFloat(),
+                        alpha = state.referenceOpacity
+                    )
+                }
+
                 // Onion Skin Ghosts (Prev = Blue, Next = Emerald)
                 if (onionPrev != null) {
-                    drawRigGhost(scene, onionPrev, VectorCyan.copy(alpha = 0.25f))
+                    drawRigGhost(onionPrev, VectorCyan.copy(alpha = 0.25f))
                 }
                 if (onionNext != null) {
-                    drawRigGhost(scene, onionNext, CameraEmerald.copy(alpha = 0.25f))
+                    drawRigGhost(onionNext, CameraEmerald.copy(alpha = 0.25f))
                 }
 
                 // Render Layers sorted by Z-Depth
+                val showPointsForTool = state.activeTool == ToolType.TRANSFORM_POINTS ||
+                    state.activeTool == ToolType.CURVATURE ||
+                    state.activeTool == ToolType.ADD_POINT ||
+                    state.activeTool == ToolType.SELECT
+
                 val sortedLayers = scene.layers.sortedBy { it.zDepth }
                 sortedLayers.forEach { layer ->
                     if (!layer.visible || layer.type == LayerType.GROUP || layer.type == LayerType.BONE) return@forEach
@@ -503,8 +609,15 @@ fun StageCanvas(
                         }
                     }) {
                         when (layer.type) {
-                            LayerType.VECTOR -> drawComposeVectorLayer(layer, alpha, state.activeTool == ToolType.TRANSFORM_POINTS || state.activeTool == ToolType.CURVATURE, textMeasurer)
-                            LayerType.IMAGE -> drawComposeImageLayer(layer, decodedImages[layer.id], alpha)
+                            LayerType.VECTOR -> drawComposeVectorLayer(
+                                layer = layer,
+                                alpha = alpha,
+                                showControlPoints = showPointsForTool,
+                                selectedStrokeId = if (layer.id == state.selectedLayerId) state.selectedStrokeId else null,
+                                selectedPointIndex = if (layer.id == state.selectedLayerId) state.selectedPointIndex else null,
+                                textMeasurer = textMeasurer
+                            )
+                            LayerType.IMAGE -> drawComposeImageLayer(decodedImages[layer.id], alpha)
                             LayerType.SWITCH -> drawComposeSwitchLayer(layer, evaluated.activeSwitches[layer.id] ?: layer.activeSwitchOption, alpha)
                             LayerType.PARTICLE -> {
                                 evaluated.particlesByLayer[layer.id].orEmpty().forEach { p ->
@@ -559,13 +672,17 @@ fun StageCanvas(
 
                 // Creating new bone preview
                 if (creatingBoneStart != null && creatingBoneEnd != null) {
+                    val s = creatingBoneStart!!
+                    val e = creatingBoneEnd!!
                     drawLine(
                         color = ProGoldBright,
-                        start = creatingBoneStart!!,
-                        end = creatingBoneEnd!!,
-                        strokeWidth = 6f,
+                        start = s,
+                        end = e,
+                        strokeWidth = 7f,
                         cap = StrokeCap.Round
                     )
+                    drawCircle(ProGoldBright, radius = 10f, center = s)
+                    drawCircle(Color.White, radius = 5f, center = e)
                 }
 
                 // Broadcast Safe Area Overlay (Title/Action Safe)
@@ -619,7 +736,7 @@ fun StageCanvas(
             }
         }
 
-        // Top-Left Stage Pill Controls (Zoom 100%, Grid, Onion Skin, Guides)
+        // Top-Left Stage Pill Controls (Zoom -, Zoom %, Zoom +, Grid, Onion Skin, Guides, Ref Pic)
         Row(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -627,17 +744,87 @@ fun StageCanvas(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            CanvasOverlayChip("Zoom ${(state.stageZoom * 100).toInt()}%", active = state.stageZoom != 1f) {
+            CanvasOverlayChip(
+                label = "-",
+                active = false,
+                testTag = "zoom_out_button"
+            ) {
+                viewModel.zoomBy(0.8f)
+            }
+            CanvasOverlayChip(
+                label = "Zoom ${(state.stageZoom * 100).toInt()}%",
+                active = state.stageZoom != 1f,
+                testTag = "zoom_reset_button"
+            ) {
                 viewModel.resetStageView()
             }
-            CanvasOverlayChip("Grid ${if (state.gridEnabled) "ON" else "OFF"}", active = state.gridEnabled) {
+            CanvasOverlayChip(
+                label = "+",
+                active = false,
+                testTag = "zoom_in_button"
+            ) {
+                viewModel.zoomBy(1.25f)
+            }
+            CanvasOverlayChip(
+                label = "Grid ${if (state.gridEnabled) "ON" else "OFF"}",
+                active = state.gridEnabled,
+                testTag = "grid_toggle_button"
+            ) {
                 viewModel.toggleGrid()
             }
-            CanvasOverlayChip("Onion ${if (state.onionSkinEnabled) "ON" else "OFF"}", active = state.onionSkinEnabled) {
+            CanvasOverlayChip(
+                label = "Onion ${if (state.onionSkinEnabled) "ON" else "OFF"}",
+                active = state.onionSkinEnabled,
+                testTag = "onion_toggle_button"
+            ) {
                 viewModel.toggleOnionSkin()
             }
-            CanvasOverlayChip("Guides", active = state.guidesEnabled) {
+            CanvasOverlayChip(
+                label = "Guides",
+                active = state.guidesEnabled,
+                testTag = "guides_toggle_button"
+            ) {
                 viewModel.toggleGuides()
+            }
+            CanvasOverlayChip(
+                label = if (state.referenceImageUri != null) "Change Ref" else "Ref Pic",
+                active = state.referenceImageUri != null && state.showReferenceImage,
+                testTag = "ref_pic_button"
+            ) {
+                refPicLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+        }
+
+        // Bottom-Left Reference Picture Quick Controls (when loaded)
+        if (state.referenceImageUri != null) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 32.dp, bottom = 8.dp, end = 8.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CanvasOverlayChip(
+                    label = if (state.showReferenceImage) "Ref ON" else "Ref OFF",
+                    active = state.showReferenceImage,
+                    testTag = "ref_pic_toggle_button"
+                ) {
+                    viewModel.toggleReferenceImage()
+                }
+                CanvasOverlayChip(
+                    label = "Ref ${(state.referenceOpacity * 100).toInt()}%",
+                    active = true,
+                    testTag = "ref_pic_opacity_button"
+                ) {
+                    viewModel.cycleReferenceOpacity()
+                }
+                CanvasOverlayChip(
+                    label = "Clear Ref",
+                    active = false,
+                    testTag = "ref_pic_clear_button"
+                ) {
+                    viewModel.clearReferenceImage()
+                }
             }
         }
 
@@ -648,20 +835,78 @@ fun StageCanvas(
                 .padding(8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            CanvasOverlayChip("Cam ${(evaluated.camera.zoom * 100).toInt()}%", active = evaluated.camera.zoom != 1f) {
+            CanvasOverlayChip(
+                label = "Cam ${(evaluated.camera.zoom * 100).toInt()}%",
+                active = evaluated.camera.zoom != 1f,
+                testTag = "camera_hud_button"
+            ) {
                 viewModel.selectTool(ToolType.CAMERA)
             }
-            CanvasOverlayChip("Safe Area", active = state.safeAreaEnabled) {
+            CanvasOverlayChip(
+                label = "Safe Area",
+                active = state.safeAreaEnabled,
+                testTag = "safe_area_button"
+            ) {
                 viewModel.toggleSafeArea()
             }
         }
     }
 }
 
+private fun decodeOfflineImageBitmap(context: Context, uriStr: String): ImageBitmap? {
+    return try {
+        val uri = Uri.parse(uriStr)
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOpts)
+        }
+        var sampleSize = 1
+        val maxSide = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+        while (maxSide / sampleSize > 1920) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)?.asImageBitmap()
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun findNearestBone(
+    eval: EvaluatedScene,
+    pt: Offset,
+    maxDist: Float
+): EvaluatedBone? {
+    return eval.bones.values
+        .map { eb ->
+            val d = if (eb.bone.isPin) {
+                hypot(eb.worldStartX - pt.x, eb.worldStartY - pt.y)
+            } else {
+                distanceToSegment(pt.x, pt.y, eb.worldStartX, eb.worldStartY, eb.worldEndX, eb.worldEndY)
+            }
+            eb to d
+        }
+        .minByOrNull { it.second }
+        ?.takeIf { it.second < maxDist }
+        ?.first
+}
+
+private fun distanceToSegment(px: Float, py: Float, x1: Float, y1: Float, x2: Float, y2: Float): Float {
+    val dx = x2 - x1
+    val dy = y2 - y1
+    val lenSq = dx * dx + dy * dy
+    if (lenSq < 0.0001f) return hypot(px - x1, py - y1)
+    val t = (((px - x1) * dx + (py - y1) * dy) / lenSq).coerceIn(0f, 1f)
+    return hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+}
+
 @Composable
 private fun CanvasOverlayChip(
     label: String,
     active: Boolean,
+    testTag: String,
     onClick: () -> Unit
 ) {
     Surface(
@@ -669,23 +914,46 @@ private fun CanvasOverlayChip(
         shape = RoundedCornerShape(6.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, if (active) ProGold else StudioBorderSubtle),
         modifier = Modifier
-            .heightIn(min = 38.dp)
+            .widthIn(min = 48.dp)
+            .heightIn(min = 48.dp)
             .clickable { onClick() }
+            .testTag(testTag)
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                 color = if (active) ProGold else TextPrimary
             )
         }
     }
 }
 
-private fun DrawScope.drawRigGhost(scene: StudioScene, eval: EvaluatedScene, tint: Color) {
+private fun DrawScope.drawReferenceImageOnStage(
+    bitmap: ImageBitmap,
+    stageWidth: Float,
+    stageHeight: Float,
+    alpha: Float
+) {
+    val bmpW = bitmap.width.toFloat().coerceAtLeast(1f)
+    val bmpH = bitmap.height.toFloat().coerceAtLeast(1f)
+    val scale = minOf(stageWidth / bmpW, stageHeight / bmpH)
+    val drawW = (bmpW * scale).roundToInt().coerceAtLeast(1)
+    val drawH = (bmpH * scale).roundToInt().coerceAtLeast(1)
+    val offsetX = ((stageWidth - drawW) / 2f).roundToInt()
+    val offsetY = ((stageHeight - drawH) / 2f).roundToInt()
+    drawImage(
+        image = bitmap,
+        dstOffset = IntOffset(offsetX, offsetY),
+        dstSize = IntSize(drawW, drawH),
+        alpha = alpha.coerceIn(0.1f, 1f)
+    )
+}
+
+private fun DrawScope.drawRigGhost(eval: EvaluatedScene, tint: Color) {
     eval.bones.values.forEach { eb ->
         drawLine(
             color = tint,
@@ -701,6 +969,8 @@ private fun DrawScope.drawComposeVectorLayer(
     layer: StudioLayer,
     alpha: Float,
     showControlPoints: Boolean,
+    selectedStrokeId: String?,
+    selectedPointIndex: Int?,
     textMeasurer: TextMeasurer
 ) {
     val meshMap = if (layer.smartWarpEnabled) {
@@ -717,6 +987,8 @@ private fun DrawScope.drawComposeVectorLayer(
 
     layer.strokes.forEach { stroke ->
         if (stroke.points.isEmpty()) return@forEach
+        val isStrokeSelected = stroke.id == selectedStrokeId
+
         if (stroke.shapeKind == ShapeKind.TEXT) {
             val p = warpPt(stroke.points.first())
             drawText(
@@ -728,6 +1000,23 @@ private fun DrawScope.drawComposeVectorLayer(
                     fontSize = (stroke.strokeWidth * 6f).coerceIn(28f, 100f).sp
                 )
             )
+            if (isStrokeSelected) {
+                drawCircle(ProGoldBright, radius = 14f, center = p, style = Stroke(3f))
+            }
+            return@forEach
+        }
+
+        if (stroke.points.size == 1) {
+            val p = warpPt(stroke.points.first())
+            drawCircle(
+                color = Color(stroke.strokeColorHex).copy(alpha = alpha),
+                radius = maxOf(stroke.strokeWidth * 0.65f, 7f),
+                center = p
+            )
+            if (showControlPoints || isStrokeSelected) {
+                drawCircle(if (isStrokeSelected) ProGoldBright else VectorCyan, radius = 12f, center = p)
+                drawCircle(Color.White, radius = 5f, center = p)
+            }
             return@forEach
         }
 
@@ -783,6 +1072,18 @@ private fun DrawScope.drawComposeVectorLayer(
             }
         }
 
+        if (isStrokeSelected) {
+            drawPath(
+                path = path,
+                color = ProGold.copy(alpha = 0.65f),
+                style = Stroke(
+                    width = stroke.strokeWidth + 8f,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round
+                )
+            )
+        }
+
         drawPath(
             path = path,
             color = if (stroke.booleanOp == BooleanOp.SUBTRACT) Color.White else Color(stroke.strokeColorHex).copy(alpha = alpha),
@@ -793,18 +1094,22 @@ private fun DrawScope.drawComposeVectorLayer(
             )
         )
 
-        if (showControlPoints) {
-            stroke.points.forEach { pt ->
+        if (showControlPoints || isStrokeSelected) {
+            stroke.points.forEachIndexed { idx, pt ->
                 val wp = warpPt(pt)
-                drawCircle(VectorCyan, radius = 9f, center = wp)
-                drawCircle(Color.White, radius = 4f, center = wp)
+                val isPtSelected = isStrokeSelected && selectedPointIndex == idx
+                drawCircle(
+                    color = if (isPtSelected) ProGoldBright else if (isStrokeSelected) ProGold else VectorCyan,
+                    radius = if (isPtSelected) 13f else 9f,
+                    center = wp
+                )
+                drawCircle(Color.White, radius = if (isPtSelected) 5.5f else 4f, center = wp)
             }
         }
     }
 }
 
 private fun DrawScope.drawComposeImageLayer(
-    layer: StudioLayer,
     bitmap: ImageBitmap?,
     alpha: Float
 ) {
