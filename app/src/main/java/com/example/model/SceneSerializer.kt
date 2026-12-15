@@ -41,6 +41,8 @@ object SceneSerializer {
             obj.put("activeSwitchOption", layer.activeSwitchOption)
             obj.put("dynamicPhysics", layer.dynamicPhysics)
             obj.put("smartWarpEnabled", layer.smartWarpEnabled)
+            obj.put("groupMaskMode", layer.groupMaskMode.name)
+            obj.put("maskRole", layer.maskRole.name)
 
             val switchArr = JSONArray()
             layer.switchOptions.forEach { switchArr.put(it) }
@@ -59,6 +61,7 @@ object SceneSerializer {
                 sObj.put("smoothness", stroke.smoothness.toDouble())
                 sObj.put("lineCapRound", stroke.lineCapRound)
                 sObj.put("booleanOp", stroke.booleanOp.name)
+                sObj.put("maskRole", stroke.maskRole.name)
                 sObj.put("textContent", stroke.textContent)
                 sObj.put("closed", stroke.closed)
                 val ptsArr = JSONArray()
@@ -261,6 +264,7 @@ object SceneSerializer {
                             smoothness = sObj.optDouble("smoothness", 4.0).toFloat(),
                             lineCapRound = sObj.optBoolean("lineCapRound", true),
                             booleanOp = enumValues<BooleanOp>().firstOrNull { it.name == sObj.optString("booleanOp") } ?: BooleanOp.NONE,
+                            maskRole = enumValues<StrokeMaskRole>().firstOrNull { it.name == sObj.optString("maskRole") } ?: StrokeMaskRole.NORMAL,
                             textContent = sObj.optString("textContent", ""),
                             closed = sObj.optBoolean("closed", false)
                         )
@@ -320,6 +324,8 @@ object SceneSerializer {
                         activeSwitchOption = obj.optString("activeSwitchOption", ""),
                         dynamicPhysics = obj.optBoolean("dynamicPhysics", false),
                         smartWarpEnabled = obj.optBoolean("smartWarpEnabled", false),
+                        groupMaskMode = enumValues<GroupMaskMode>().firstOrNull { it.name == obj.optString("groupMaskMode") } ?: GroupMaskMode.NONE,
+                        maskRole = enumValues<LayerMaskRole>().firstOrNull { it.name == obj.optString("maskRole") } ?: LayerMaskRole.NORMAL,
                         meshOffsets = meshOffsets,
                         particleConfig = particleCfg
                     )

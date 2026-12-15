@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -59,6 +60,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -78,9 +80,12 @@ import com.example.engine.EvaluatedScene
 import com.example.engine.SceneEvaluator
 import com.example.model.BooleanOp
 import com.example.model.FillStyle
+import com.example.model.GroupMaskMode
+import com.example.model.LayerMaskRole
 import com.example.model.LayerType
 import com.example.model.MeshVertexOffset
 import com.example.model.ShapeKind
+import com.example.model.StrokeMaskRole
 import com.example.model.StudioLayer
 import com.example.model.StudioScene
 import com.example.model.ToolType
@@ -370,7 +375,7 @@ fun StageCanvas(
                                         if (hitBone != null) {
                                             viewModel.beginGestureSnapshot()
                                             draggingBoneId = hitBone.bone.id
-                                            viewModel.selectBone(hitBone.bone.id)
+                                            viewModel.selectBone(hitBone.bone.id, preservePointSelection = downState.multiPointSelect)
                                             selectDragKind = SelectDragKind.BONE
                                         } else if (viewModel.selectStrokeOrPoint(currentStagePt.x, currentStagePt.y, SelectTargetMode.AUTO)) {
                                             viewModel.beginGestureSnapshot()
@@ -395,19 +400,45 @@ fun StageCanvas(
                                 }
                             }
                             ToolType.BIND_POINTS -> {
-                                val hitPt = if (downState.bindPointsMode == BindPointsMode.BIND) {
-                                    viewModel.bindNearestPointToBone(currentStagePt.x, currentStagePt.y, maxDist = 56f)
-                                } else {
-                                    viewModel.unbindNearestPoint(currentStagePt.x, currentStagePt.y, maxDist = 56f)
-                                }
-                                if (!hitPt) {
-                                    val hitBone = findNearestBone(downEval, currentStagePt, maxDist = 85f)
-                                    if (hitBone != null) {
-                                        viewModel.selectBone(hitBone.bone.id)
-                                    } else {
-                                        marqueeStart = currentStagePt
-                                        marqueeEnd = currentStagePt
-                                        selectDragKind = SelectDragKind.MARQUEE
+                                when (downState.bindPointsMode) {
+                                    BindPointsMode.SELECT -> {
+                                        val toggled = viewModel.togglePointSelectionAt(currentStagePt.x, currentStagePt.y, maxDist = 64f)
+                                        if (!toggled) {
+                                            val hitBone = findNearestBone(downEval, currentStagePt, maxDist = 85f)
+                                            if (hitBone != null) {
+                                                viewModel.selectBone(hitBone.bone.id, preservePointSelection = true)
+                                            } else {
+                                                marqueeStart = currentStagePt
+                                                marqueeEnd = currentStagePt
+                                                selectDragKind = SelectDragKind.MARQUEE
+                                            }
+                                        }
+                                    }
+                                    BindPointsMode.BIND -> {
+                                        val hitPt = viewModel.bindNearestPointToBone(currentStagePt.x, currentStagePt.y, maxDist = 56f)
+                                        if (!hitPt) {
+                                            val hitBone = findNearestBone(downEval, currentStagePt, maxDist = 85f)
+                                            if (hitBone != null) {
+                                                viewModel.selectBone(hitBone.bone.id, preservePointSelection = true)
+                                            } else {
+                                                marqueeStart = currentStagePt
+                                                marqueeEnd = currentStagePt
+                                                selectDragKind = SelectDragKind.MARQUEE
+                                            }
+                                        }
+                                    }
+                                    BindPointsMode.UNBIND -> {
+                                        val hitPt = viewModel.unbindNearestPoint(currentStagePt.x, currentStagePt.y, maxDist = 56f)
+                                        if (!hitPt) {
+                                            val hitBone = findNearestBone(downEval, currentStagePt, maxDist = 85f)
+                                            if (hitBone != null) {
+                                                viewModel.selectBone(hitBone.bone.id, preservePointSelection = true)
+                                            } else {
+                                                marqueeStart = currentStagePt
+                                                marqueeEnd = currentStagePt
+                                                selectDragKind = SelectDragKind.MARQUEE
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -675,7 +706,8 @@ fun StageCanvas(
                                         smoothness = upState.smoothness,
                                         lineCapRound = upState.lineCapRound,
                                         booleanOp = upState.activeBooleanOp,
-                                        closed = false
+                                        maskRole = upState.activeStrokeMaskRole,
+                                        closed = upState.activeStrokeMaskRole != StrokeMaskRole.NORMAL
                                     )
                                 )
                             } else if (tool == ToolType.SHAPES && draftPoints.size >= 2) {
@@ -703,7 +735,8 @@ fun StageCanvas(
                                         smoothness = upState.smoothness,
                                         lineCapRound = upState.lineCapRound,
                                         booleanOp = upState.activeBooleanOp,
-                                        closed = upState.selectedShapeKind != ShapeKind.LINE
+                                        maskRole = upState.activeStrokeMaskRole,
+                                        closed = upState.selectedShapeKind != ShapeKind.LINE || upState.activeStrokeMaskRole != StrokeMaskRole.NORMAL
                                     )
                                 )
                             } else if (tool == ToolType.BONE && creatingBoneStart != null && creatingBoneEnd != null) {
@@ -748,10 +781,10 @@ fun StageCanvas(
                                     val minY = minOf(s.y, e.y)
                                     val maxX = maxOf(s.x, e.x)
                                     val maxY = maxOf(s.y, e.y)
-                                    if (upState.bindPointsMode == BindPointsMode.BIND) {
-                                        viewModel.bindPointsInMarqueeToBone(minX, minY, maxX, maxY)
-                                    } else {
-                                        viewModel.unbindPointsInMarquee(minX, minY, maxX, maxY)
+                                    when (upState.bindPointsMode) {
+                                        BindPointsMode.SELECT -> viewModel.selectPointsInMarquee(minX, minY, maxX, maxY)
+                                        BindPointsMode.BIND -> viewModel.bindPointsInMarqueeToBone(minX, minY, maxX, maxY)
+                                        BindPointsMode.UNBIND -> viewModel.unbindPointsInMarquee(minX, minY, maxX, maxY)
                                     }
                                 }
                             } else if (tool == ToolType.ZOOM && !didDragZoom) {
@@ -849,7 +882,7 @@ fun StageCanvas(
                     drawRigGhost(onionNext, CameraEmerald.copy(alpha = 0.25f))
                 }
 
-                // Render Layers sorted by Z-Depth
+                // Render Layers & Masking Groups sorted by Z-Depth
                 val showPointsForTool = state.activeTool == ToolType.TRANSFORM_POINTS ||
                     state.activeTool == ToolType.CURVATURE ||
                     state.activeTool == ToolType.ADD_POINT ||
@@ -857,53 +890,14 @@ fun StageCanvas(
                     state.activeTool == ToolType.BIND_POINTS ||
                     state.activeTool == ToolType.BONE
 
-                val sortedLayers = scene.layers.sortedBy { it.zDepth }
-                sortedLayers.forEach { layer ->
-                    if (!layer.visible || layer.type == LayerType.GROUP || layer.type == LayerType.BONE) return@forEach
-                    val (dx, dy) = evaluated.layerOffsets[layer.id] ?: (0f to 0f)
-                    val alpha = evaluated.layerOpacities[layer.id] ?: layer.opacity
-                    val boundBone = scene.bones.firstOrNull { it.boundLayerId == layer.id }?.let { evaluated.bones[it.id] }
-
-                    withTransform({
-                        translate(dx, dy)
-                        if (boundBone != null && layer.type != LayerType.VECTOR) {
-                            val deltaAngle = boundBone.worldAngleDeg - boundBone.bone.angleDeg
-                            rotate(deltaAngle, pivot = Offset(boundBone.worldStartX, boundBone.worldStartY))
-                        }
-                    }) {
-                        when (layer.type) {
-                            LayerType.VECTOR -> drawComposeVectorLayer(
-                                layer = layer,
-                                alpha = alpha,
-                                showControlPoints = showPointsForTool,
-                                selectAll = state.selectAllActive,
-                                selectedStrokeId = if (layer.id == state.selectedLayerId) state.selectedStrokeId else null,
-                                selectedStrokeIds = state.selectedStrokeIds,
-                                selectedPointIndex = if (layer.id == state.selectedLayerId) state.selectedPointIndex else null,
-                                selectedPoints = state.selectedPoints,
-                                selectedBoneId = state.selectedBoneId,
-                                evaluatedBones = evaluated.bones,
-                                layerBoundBone = boundBone,
-                                textMeasurer = textMeasurer
-                            )
-                            LayerType.IMAGE -> drawComposeImageLayer(layer, decodedImages[layer.id], scene, alpha)
-                            LayerType.SWITCH -> drawComposeSwitchLayer(layer, evaluated.activeSwitches[layer.id] ?: layer.activeSwitchOption, alpha)
-                            LayerType.PARTICLE -> {
-                                evaluated.particlesByLayer[layer.id].orEmpty().forEach { p ->
-                                    val c = Color(p.colorHex).copy(alpha = (p.alpha * alpha).coerceIn(0f, 1f))
-                                    if (layer.particleConfig.preset == com.example.model.ParticlePreset.CONFETTI) {
-                                        rotate(p.rotationDeg, pivot = Offset(p.x, p.y)) {
-                                            drawRect(c, topLeft = Offset(p.x - p.radius, p.y - p.radius * 0.5f), size = Size(p.radius * 2f, p.radius))
-                                        }
-                                    } else {
-                                        drawCircle(c, radius = p.radius, center = Offset(p.x, p.y))
-                                    }
-                                }
-                            }
-                            else -> Unit
-                        }
-                    }
-                }
+                renderStageLayersAndGroups(
+                    scene = scene,
+                    state = state,
+                    evaluated = evaluated,
+                    decodedImages = decodedImages,
+                    showPointsForTool = showPointsForTool,
+                    textMeasurer = textMeasurer
+                )
 
                 // Selected Image Layer Adjustment Handles Overlay
                 val selImgLayer = scene.layers.firstOrNull {
@@ -1535,9 +1529,262 @@ private fun DrawScope.drawRigGhost(eval: EvaluatedScene, tint: Color) {
     }
 }
 
-private fun DrawScope.drawComposeVectorLayer(
+private fun DrawScope.renderStageLayersAndGroups(
+    scene: StudioScene,
+    state: StudioUiState,
+    evaluated: EvaluatedScene,
+    decodedImages: Map<String, ImageBitmap>,
+    showPointsForTool: Boolean,
+    textMeasurer: TextMeasurer
+) {
+    val groupsById = scene.layers.filter { it.type == LayerType.GROUP }.associateBy { it.id }
+    val childrenByGroup = scene.layers
+        .filter { it.parentGroupId != null && it.parentGroupId in groupsById && it.type != LayerType.GROUP && it.type != LayerType.BONE }
+        .groupBy { it.parentGroupId!! }
+        .mapValues { (_, list) -> list.sortedBy { it.zDepth } }
+
+    val topLevelNodes = scene.layers
+        .filter { it.type != LayerType.BONE && (it.type == LayerType.GROUP || it.parentGroupId == null || it.parentGroupId !in groupsById) }
+        .sortedBy { it.zDepth }
+
+    val maskBounds = Rect(-400f, -400f, scene.stageWidth + 400f, scene.stageHeight + 400f)
+
+    fun drawChildLayer(
+        layer: StudioLayer,
+        groupOpacityMultiplier: Float,
+        forceOpaqueMask: Boolean,
+        asMaskGeometry: Boolean,
+        wireframesOnly: Boolean
+    ) {
+        if (!layer.visible) return
+        val (dx, dy) = evaluated.layerOffsets[layer.id] ?: (0f to 0f)
+        val rawAlpha = evaluated.layerOpacities[layer.id] ?: layer.opacity
+        val effectiveAlpha = if (forceOpaqueMask) 1f else (rawAlpha * groupOpacityMultiplier).coerceIn(0f, 1f)
+        val boundBone = scene.bones.firstOrNull { it.boundLayerId == layer.id }?.let { evaluated.bones[it.id] }
+
+        withTransform({
+            translate(dx, dy)
+            if (boundBone != null && layer.type != LayerType.VECTOR) {
+                val deltaAngle = boundBone.worldAngleDeg - boundBone.bone.angleDeg
+                rotate(deltaAngle, pivot = Offset(boundBone.worldStartX, boundBone.worldStartY))
+            }
+        }) {
+            if (wireframesOnly) {
+                if (layer.type == LayerType.VECTOR) {
+                    drawComposeVectorMaskWireframes(
+                        layer = layer,
+                        showControlPoints = showPointsForTool || state.guidesEnabled || layer.id == state.selectedLayerId,
+                        selectAll = state.selectAllActive,
+                        selectedStrokeId = if (layer.id == state.selectedLayerId) state.selectedStrokeId else null,
+                        selectedStrokeIds = state.selectedStrokeIds,
+                        selectedPointIndex = if (layer.id == state.selectedLayerId) state.selectedPointIndex else null,
+                        selectedPoints = state.selectedPoints,
+                        selectedBoneId = state.selectedBoneId,
+                        evaluatedBones = evaluated.bones,
+                        layerBoundBone = boundBone,
+                        roleHint = layer.maskRole
+                    )
+                }
+                return@withTransform
+            }
+
+            when (layer.type) {
+                LayerType.VECTOR -> drawComposeVectorLayer(
+                    layer = layer,
+                    alpha = effectiveAlpha,
+                    showControlPoints = showPointsForTool,
+                    showGuides = state.guidesEnabled,
+                    selectAll = state.selectAllActive,
+                    selectedStrokeId = if (layer.id == state.selectedLayerId) state.selectedStrokeId else null,
+                    selectedStrokeIds = state.selectedStrokeIds,
+                    selectedPointIndex = if (layer.id == state.selectedLayerId) state.selectedPointIndex else null,
+                    selectedPoints = state.selectedPoints,
+                    selectedBoneId = state.selectedBoneId,
+                    evaluatedBones = evaluated.bones,
+                    layerBoundBone = boundBone,
+                    textMeasurer = textMeasurer,
+                    asMaskGeometry = asMaskGeometry,
+                    maskBounds = maskBounds
+                )
+                LayerType.IMAGE -> drawComposeImageLayer(layer, decodedImages[layer.id], scene, effectiveAlpha)
+                LayerType.SWITCH -> drawComposeSwitchLayer(layer, evaluated.activeSwitches[layer.id] ?: layer.activeSwitchOption, effectiveAlpha)
+                LayerType.PARTICLE -> {
+                    evaluated.particlesByLayer[layer.id].orEmpty().forEach { p ->
+                        val c = Color(p.colorHex).copy(alpha = (p.alpha * effectiveAlpha).coerceIn(0f, 1f))
+                        if (layer.particleConfig.preset == com.example.model.ParticlePreset.CONFETTI) {
+                            rotate(p.rotationDeg, pivot = Offset(p.x, p.y)) {
+                                drawRect(c, topLeft = Offset(p.x - p.radius, p.y - p.radius * 0.5f), size = Size(p.radius * 2f, p.radius))
+                            }
+                        } else {
+                            drawCircle(c, radius = p.radius, center = Offset(p.x, p.y))
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    topLevelNodes.forEach { node ->
+        if (!node.visible) return@forEach
+        if (node.type != LayerType.GROUP) {
+            drawChildLayer(
+                layer = node,
+                groupOpacityMultiplier = 1f,
+                forceOpaqueMask = false,
+                asMaskGeometry = false,
+                wireframesOnly = false
+            )
+            return@forEach
+        }
+
+        val children = childrenByGroup[node.id].orEmpty().filter { it.visible }
+        val (gdx, gdy) = evaluated.layerOffsets[node.id] ?: (node.translateX to node.translateY)
+        val groupAlpha = (evaluated.layerOpacities[node.id] ?: node.opacity).coerceIn(0f, 1f)
+
+        withTransform({
+            translate(gdx, gdy)
+        }) {
+            when (node.groupMaskMode) {
+                GroupMaskMode.NONE -> {
+                    children.forEach { child ->
+                        drawChildLayer(child, groupAlpha, forceOpaqueMask = false, asMaskGeometry = false, wireframesOnly = false)
+                    }
+                }
+                GroupMaskMode.HIDE_ALL -> {
+                    val normalChildren = children.filter { it.maskRole == LayerMaskRole.NORMAL }
+                    val addMaskChildren = children.filter { it.maskRole == LayerMaskRole.ADD_TO_MASK }
+                    val subMaskChildren = children.filter { it.maskRole == LayerMaskRole.SUBTRACT_FROM_MASK }
+                    val ignoreChildren = children.filter { it.maskRole == LayerMaskRole.IGNORE_MASK }
+
+                    drawIntoCanvas { canvas ->
+                        val outerPaint = Paint().apply { alpha = groupAlpha }
+                        canvas.saveLayer(maskBounds, outerPaint)
+                        normalChildren.forEach { child ->
+                            drawChildLayer(child, 1f, forceOpaqueMask = false, asMaskGeometry = false, wireframesOnly = false)
+                        }
+                        if (addMaskChildren.isNotEmpty() || subMaskChildren.isNotEmpty()) {
+                            val maskPaint = Paint().apply { blendMode = BlendMode.DstIn }
+                            canvas.saveLayer(maskBounds, maskPaint)
+                            addMaskChildren.forEach { child ->
+                                drawChildLayer(child, 1f, forceOpaqueMask = true, asMaskGeometry = true, wireframesOnly = false)
+                            }
+                            if (subMaskChildren.isNotEmpty()) {
+                                val cutPaint = Paint().apply { blendMode = BlendMode.DstOut }
+                                canvas.saveLayer(maskBounds, cutPaint)
+                                subMaskChildren.forEach { child ->
+                                    drawChildLayer(child, 1f, forceOpaqueMask = true, asMaskGeometry = true, wireframesOnly = false)
+                                }
+                                canvas.restore()
+                            }
+                            canvas.restore()
+                        }
+                        canvas.restore()
+                    }
+                    ignoreChildren.forEach { child ->
+                        drawChildLayer(child, groupAlpha, forceOpaqueMask = false, asMaskGeometry = false, wireframesOnly = false)
+                    }
+                    (addMaskChildren + subMaskChildren).forEach { maskChild ->
+                        drawChildLayer(maskChild, 1f, forceOpaqueMask = false, asMaskGeometry = false, wireframesOnly = true)
+                    }
+                }
+                GroupMaskMode.REVEAL_ALL -> {
+                    val revealedChildren = children.filter { it.maskRole == LayerMaskRole.NORMAL || it.maskRole == LayerMaskRole.ADD_TO_MASK }
+                    val subMaskChildren = children.filter { it.maskRole == LayerMaskRole.SUBTRACT_FROM_MASK }
+                    val ignoreChildren = children.filter { it.maskRole == LayerMaskRole.IGNORE_MASK }
+
+                    drawIntoCanvas { canvas ->
+                        val outerPaint = Paint().apply { alpha = groupAlpha }
+                        canvas.saveLayer(maskBounds, outerPaint)
+                        revealedChildren.forEach { child ->
+                            drawChildLayer(child, 1f, forceOpaqueMask = false, asMaskGeometry = false, wireframesOnly = false)
+                        }
+                        if (subMaskChildren.isNotEmpty()) {
+                            val cutPaint = Paint().apply { blendMode = BlendMode.DstOut }
+                            canvas.saveLayer(maskBounds, cutPaint)
+                            subMaskChildren.forEach { child ->
+                                drawChildLayer(child, 1f, forceOpaqueMask = true, asMaskGeometry = true, wireframesOnly = false)
+                            }
+                            canvas.restore()
+                        }
+                        canvas.restore()
+                    }
+                    ignoreChildren.forEach { child ->
+                        drawChildLayer(child, groupAlpha, forceOpaqueMask = false, asMaskGeometry = false, wireframesOnly = false)
+                    }
+                    subMaskChildren.forEach { maskChild ->
+                        drawChildLayer(maskChild, 1f, forceOpaqueMask = false, asMaskGeometry = false, wireframesOnly = true)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun buildComposeStrokePath(
+    stroke: VectorStroke,
+    warpPt: (VectorPoint) -> Offset
+): Path {
+    val path = Path()
+    when (stroke.shapeKind) {
+        ShapeKind.RECT -> if (stroke.points.size >= 2) {
+            val p0 = warpPt(stroke.points.first())
+            val p1 = warpPt(stroke.points.last())
+            path.addRect(Rect(minOf(p0.x, p1.x), minOf(p0.y, p1.y), maxOf(p0.x, p1.x), maxOf(p0.y, p1.y)))
+        }
+        ShapeKind.ELLIPSE -> if (stroke.points.size >= 2) {
+            val p0 = warpPt(stroke.points.first())
+            val p1 = warpPt(stroke.points.last())
+            path.addOval(Rect(minOf(p0.x, p1.x), minOf(p0.y, p1.y), maxOf(p0.x, p1.x), maxOf(p0.y, p1.y)))
+        }
+        ShapeKind.STAR -> if (stroke.points.size >= 2) {
+            val c = warpPt(stroke.points.first())
+            val edge = warpPt(stroke.points.last())
+            val r = hypot(edge.x - c.x, edge.y - c.y).coerceAtLeast(24f)
+            for (i in 0 until 10) {
+                val rad = if (i % 2 == 0) r else r * 0.45f
+                val ang = Math.toRadians(i * 36.0 - 90.0)
+                val px = c.x + (cos(ang) * rad).toFloat()
+                val py = c.y + (sin(ang) * rad).toFloat()
+                if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+            }
+            path.close()
+        }
+        else -> {
+            val first = warpPt(stroke.points.first())
+            path.moveTo(first.x, first.y)
+            for (i in 1 until stroke.points.size) {
+                val pt = warpPt(stroke.points[i])
+                path.lineTo(pt.x, pt.y)
+            }
+            if (stroke.closed) path.close()
+        }
+    }
+    return path
+}
+
+private fun DrawScope.drawVectorWarpResolver(
     layer: StudioLayer,
-    alpha: Float,
+    evaluatedBones: Map<String, EvaluatedBone>,
+    layerBoundBone: EvaluatedBone?
+): (VectorPoint) -> Offset {
+    val meshMap = if (layer.smartWarpEnabled) {
+        layer.meshOffsets.associateBy { it.row to it.col }
+    } else emptyMap()
+    return { pt ->
+        val (rx, ry) = SceneEvaluator.resolveVectorPoint(pt, evaluatedBones, layerBoundBone)
+        if (meshMap.isEmpty()) Offset(rx, ry)
+        else {
+            val col = ((rx - 460f) / (1000f / 8f)).toInt().coerceIn(0, 8)
+            val row = ((ry - 180f) / (720f / 8f)).toInt().coerceIn(0, 8)
+            val off = meshMap[row to col]
+            Offset(rx + (off?.dx ?: 0f), ry + (off?.dy ?: 0f))
+        }
+    }
+}
+
+private fun DrawScope.drawComposeVectorMaskWireframes(
+    layer: StudioLayer,
     showControlPoints: Boolean,
     selectAll: Boolean,
     selectedStrokeId: String?,
@@ -1547,23 +1794,71 @@ private fun DrawScope.drawComposeVectorLayer(
     selectedBoneId: String?,
     evaluatedBones: Map<String, EvaluatedBone>,
     layerBoundBone: EvaluatedBone?,
-    textMeasurer: TextMeasurer
+    roleHint: LayerMaskRole
 ) {
-    val meshMap = if (layer.smartWarpEnabled) {
-        layer.meshOffsets.associateBy { it.row to it.col }
-    } else emptyMap()
-
-    fun warpPt(pt: VectorPoint): Offset {
-        val (rx, ry) = SceneEvaluator.resolveVectorPoint(pt, evaluatedBones, layerBoundBone)
-        if (meshMap.isEmpty()) return Offset(rx, ry)
-        val col = ((rx - 460f) / (1000f / 8f)).toInt().coerceIn(0, 8)
-        val row = ((ry - 180f) / (720f / 8f)).toInt().coerceIn(0, 8)
-        val off = meshMap[row to col]
-        return Offset(rx + (off?.dx ?: 0f), ry + (off?.dy ?: 0f))
-    }
-
+    val warpPt = drawVectorWarpResolver(layer, evaluatedBones, layerBoundBone)
+    val wireColor = if (roleHint == LayerMaskRole.SUBTRACT_FROM_MASK) PhysicsOrange else SmartBoneViolet
     layer.strokes.forEach { stroke ->
-        if (stroke.points.isEmpty()) return@forEach
+        if (stroke.points.isEmpty() || stroke.shapeKind == ShapeKind.TEXT) return@forEach
+        val isStrokeSelected = selectAll || stroke.id == selectedStrokeId || stroke.id in selectedStrokeIds
+        if (stroke.points.size >= 2) {
+            val path = buildComposeStrokePath(stroke, warpPt)
+            drawPath(
+                path = path,
+                color = if (isStrokeSelected) ProGoldBright else wireColor.copy(alpha = 0.85f),
+                style = Stroke(
+                    width = if (isStrokeSelected) 5f else 3.5f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(16f, 10f))
+                )
+            )
+        }
+        if (showControlPoints || isStrokeSelected) {
+            stroke.points.forEachIndexed { idx, pt ->
+                val wp = warpPt(pt)
+                val isPtSelected = selectAll ||
+                    (stroke.id to idx) in selectedPoints ||
+                    (stroke.id == selectedStrokeId && selectedPointIndex == idx)
+                val isBoundToSel = pt.boundBoneId != null && pt.boundBoneId == selectedBoneId
+                if (pt.boundBoneId != null) {
+                    drawCircle(
+                        color = if (isBoundToSel) BoneRuby else BoneRuby.copy(alpha = 0.65f),
+                        radius = if (isBoundToSel) 17f else 13f,
+                        center = wp,
+                        style = Stroke(width = 3.5f)
+                    )
+                }
+                drawCircle(
+                    color = if (isPtSelected) ProGoldBright else if (isStrokeSelected) ProGold else wireColor,
+                    radius = if (isPtSelected) 13f else 9f,
+                    center = wp
+                )
+                drawCircle(Color.White, radius = if (isPtSelected) 5.5f else 4f, center = wp)
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawComposeVectorLayer(
+    layer: StudioLayer,
+    alpha: Float,
+    showControlPoints: Boolean,
+    showGuides: Boolean,
+    selectAll: Boolean,
+    selectedStrokeId: String?,
+    selectedStrokeIds: Set<String>,
+    selectedPointIndex: Int?,
+    selectedPoints: Set<Pair<String, Int>>,
+    selectedBoneId: String?,
+    evaluatedBones: Map<String, EvaluatedBone>,
+    layerBoundBone: EvaluatedBone?,
+    textMeasurer: TextMeasurer,
+    asMaskGeometry: Boolean = false,
+    maskBounds: Rect = Rect(-400f, -400f, 2320f, 1480f)
+) {
+    val warpPt = drawVectorWarpResolver(layer, evaluatedBones, layerBoundBone)
+
+    fun drawStrokeNormal(stroke: VectorStroke, drawEditorHandles: Boolean) {
+        if (stroke.points.isEmpty()) return
         val isStrokeSelected = selectAll || stroke.id == selectedStrokeId || stroke.id in selectedStrokeIds
 
         if (stroke.shapeKind == ShapeKind.TEXT) {
@@ -1577,10 +1872,10 @@ private fun DrawScope.drawComposeVectorLayer(
                     fontSize = (stroke.strokeWidth * 6f).coerceIn(28f, 100f).sp
                 )
             )
-            if (isStrokeSelected) {
+            if (drawEditorHandles && isStrokeSelected) {
                 drawCircle(ProGoldBright, radius = 14f, center = p, style = Stroke(3f))
             }
-            return@forEach
+            return
         }
 
         if (stroke.points.size == 1) {
@@ -1592,7 +1887,7 @@ private fun DrawScope.drawComposeVectorLayer(
                 radius = maxOf(stroke.strokeWidth * 0.65f, 7f),
                 center = p
             )
-            if (showControlPoints || isStrokeSelected || pt.boundBoneId != null) {
+            if (drawEditorHandles && (showControlPoints || isStrokeSelected || pt.boundBoneId != null)) {
                 if (pt.boundBoneId != null) {
                     drawCircle(
                         color = if (isBoundToSel) BoneRuby else BoneRuby.copy(alpha = 0.65f),
@@ -1605,44 +1900,10 @@ private fun DrawScope.drawComposeVectorLayer(
                 drawCircle(if (isPtSel) ProGoldBright else if (isStrokeSelected) ProGold else VectorCyan, radius = 12f, center = p)
                 drawCircle(Color.White, radius = 5f, center = p)
             }
-            return@forEach
+            return
         }
 
-        val path = Path()
-        when (stroke.shapeKind) {
-            ShapeKind.RECT -> if (stroke.points.size >= 2) {
-                val p0 = warpPt(stroke.points.first())
-                val p1 = warpPt(stroke.points.last())
-                path.addRect(Rect(minOf(p0.x, p1.x), minOf(p0.y, p1.y), maxOf(p0.x, p1.x), maxOf(p0.y, p1.y)))
-            }
-            ShapeKind.ELLIPSE -> if (stroke.points.size >= 2) {
-                val p0 = warpPt(stroke.points.first())
-                val p1 = warpPt(stroke.points.last())
-                path.addOval(Rect(minOf(p0.x, p1.x), minOf(p0.y, p1.y), maxOf(p0.x, p1.x), maxOf(p0.y, p1.y)))
-            }
-            ShapeKind.STAR -> if (stroke.points.size >= 2) {
-                val c = warpPt(stroke.points.first())
-                val edge = warpPt(stroke.points.last())
-                val r = hypot(edge.x - c.x, edge.y - c.y).coerceAtLeast(24f)
-                for (i in 0 until 10) {
-                    val rad = if (i % 2 == 0) r else r * 0.45f
-                    val ang = Math.toRadians(i * 36.0 - 90.0)
-                    val px = c.x + (cos(ang) * rad).toFloat()
-                    val py = c.y + (sin(ang) * rad).toFloat()
-                    if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
-                }
-                path.close()
-            }
-            else -> {
-                val first = warpPt(stroke.points.first())
-                path.moveTo(first.x, first.y)
-                for (i in 1 until stroke.points.size) {
-                    val pt = warpPt(stroke.points[i])
-                    path.lineTo(pt.x, pt.y)
-                }
-                if (stroke.closed) path.close()
-            }
-        }
+        val path = buildComposeStrokePath(stroke, warpPt)
 
         if (stroke.closed && stroke.booleanOp != BooleanOp.SUBTRACT) {
             val fillC1 = Color(stroke.fillColorHex).copy(alpha = alpha)
@@ -1660,7 +1921,7 @@ private fun DrawScope.drawComposeVectorLayer(
             }
         }
 
-        if (isStrokeSelected) {
+        if (drawEditorHandles && isStrokeSelected) {
             drawPath(
                 path = path,
                 color = ProGold.copy(alpha = 0.72f),
@@ -1682,7 +1943,7 @@ private fun DrawScope.drawComposeVectorLayer(
             )
         )
 
-        if (showControlPoints || isStrokeSelected || stroke.points.any { it.boundBoneId != null }) {
+        if (drawEditorHandles && (showControlPoints || isStrokeSelected || stroke.points.any { it.boundBoneId != null })) {
             stroke.points.forEachIndexed { idx, pt ->
                 val wp = warpPt(pt)
                 val isPtSelected = selectAll ||
@@ -1699,6 +1960,87 @@ private fun DrawScope.drawComposeVectorLayer(
                 }
                 drawCircle(
                     color = if (isPtSelected) ProGoldBright else if (isStrokeSelected) ProGold else VectorCyan,
+                    radius = if (isPtSelected) 13f else 9f,
+                    center = wp
+                )
+                drawCircle(Color.White, radius = if (isPtSelected) 5.5f else 4f, center = wp)
+            }
+        }
+    }
+
+    fun drawStrokeAsMask(stroke: VectorStroke) {
+        if (stroke.points.size < 2 || stroke.shapeKind == ShapeKind.TEXT) return
+        val path = buildComposeStrokePath(stroke, warpPt)
+        drawPath(path = path, color = Color.Black)
+    }
+
+    if (asMaskGeometry) {
+        layer.strokes.forEach { drawStrokeAsMask(it) }
+        return
+    }
+
+    val normalStrokes = layer.strokes.filter { it.maskRole == StrokeMaskRole.NORMAL }
+    val addMaskStrokes = layer.strokes.filter { it.maskRole == StrokeMaskRole.MASK_ADD }
+    val subMaskStrokes = layer.strokes.filter { it.maskRole == StrokeMaskRole.MASK_SUBTRACT }
+
+    if (addMaskStrokes.isEmpty() && subMaskStrokes.isEmpty()) {
+        normalStrokes.forEach { drawStrokeNormal(it, drawEditorHandles = true) }
+        return
+    }
+
+    drawIntoCanvas { canvas ->
+        canvas.saveLayer(maskBounds, Paint())
+        normalStrokes.forEach { drawStrokeNormal(it, drawEditorHandles = true) }
+        if (addMaskStrokes.isNotEmpty()) {
+            canvas.saveLayer(maskBounds, Paint().apply { blendMode = BlendMode.DstIn })
+            addMaskStrokes.forEach { drawStrokeAsMask(it) }
+            if (subMaskStrokes.isNotEmpty()) {
+                canvas.saveLayer(maskBounds, Paint().apply { blendMode = BlendMode.DstOut })
+                subMaskStrokes.forEach { drawStrokeAsMask(it) }
+                canvas.restore()
+            }
+            canvas.restore()
+        } else if (subMaskStrokes.isNotEmpty()) {
+            canvas.saveLayer(maskBounds, Paint().apply { blendMode = BlendMode.DstOut })
+            subMaskStrokes.forEach { drawStrokeAsMask(it) }
+            canvas.restore()
+        }
+        canvas.restore()
+    }
+
+    // Draw dashed mask shape outlines & editable handles outside mask clipping
+    (addMaskStrokes + subMaskStrokes).forEach { stroke ->
+        if (stroke.points.isEmpty()) return@forEach
+        val isStrokeSelected = selectAll || stroke.id == selectedStrokeId || stroke.id in selectedStrokeIds
+        val maskColor = if (stroke.maskRole == StrokeMaskRole.MASK_SUBTRACT) PhysicsOrange else SmartBoneViolet
+        if ((showGuides || showControlPoints || isStrokeSelected) && stroke.points.size >= 2) {
+            val path = buildComposeStrokePath(stroke, warpPt)
+            drawPath(
+                path = path,
+                color = if (isStrokeSelected) ProGoldBright else maskColor.copy(alpha = 0.88f),
+                style = Stroke(
+                    width = if (isStrokeSelected) 5f else 3.5f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(16f, 10f))
+                )
+            )
+        }
+        if (showControlPoints || isStrokeSelected || stroke.points.any { it.boundBoneId != null }) {
+            stroke.points.forEachIndexed { idx, pt ->
+                val wp = warpPt(pt)
+                val isPtSelected = selectAll ||
+                    (stroke.id to idx) in selectedPoints ||
+                    (stroke.id == selectedStrokeId && selectedPointIndex == idx)
+                val isBoundToSel = pt.boundBoneId != null && pt.boundBoneId == selectedBoneId
+                if (pt.boundBoneId != null) {
+                    drawCircle(
+                        color = if (isBoundToSel) BoneRuby else BoneRuby.copy(alpha = 0.65f),
+                        radius = if (isBoundToSel) 17f else 13f,
+                        center = wp,
+                        style = Stroke(width = 3.5f)
+                    )
+                }
+                drawCircle(
+                    color = if (isPtSelected) ProGoldBright else if (isStrokeSelected) ProGold else maskColor,
                     radius = if (isPtSelected) 13f else 9f,
                     center = wp
                 )

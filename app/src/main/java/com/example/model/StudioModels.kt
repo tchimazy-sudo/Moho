@@ -59,6 +59,25 @@ enum class BooleanOp(val label: String) {
     INTERSECT("Intersect")
 }
 
+enum class GroupMaskMode(val label: String) {
+    NONE("No Masking"),
+    HIDE_ALL("Hide All"),
+    REVEAL_ALL("Reveal All")
+}
+
+enum class LayerMaskRole(val label: String) {
+    NORMAL("Mask This"),
+    ADD_TO_MASK("+ Add Mask"),
+    SUBTRACT_FROM_MASK("- Cutout"),
+    IGNORE_MASK("Don't Mask")
+}
+
+enum class StrokeMaskRole(val label: String) {
+    NORMAL("Normal"),
+    MASK_ADD("Mask Reveal"),
+    MASK_SUBTRACT("Mask Cutout")
+}
+
 enum class ParticlePreset(val label: String, val defaultColorHex: Long) {
     RAIN("Rain", 0xFF60A5FA),
     FIRE("Fire", 0xFFF97316),
@@ -137,6 +156,7 @@ data class VectorStroke(
     val smoothness: Float = 4f,
     val lineCapRound: Boolean = true,
     val booleanOp: BooleanOp = BooleanOp.NONE,
+    val maskRole: StrokeMaskRole = StrokeMaskRole.NORMAL,
     val textContent: String = "",
     val closed: Boolean = false
 )
@@ -270,6 +290,8 @@ data class StudioLayer(
     val activeSwitchOption: String = "",
     val dynamicPhysics: Boolean = false,
     val smartWarpEnabled: Boolean = false,
+    val groupMaskMode: GroupMaskMode = GroupMaskMode.NONE,
+    val maskRole: LayerMaskRole = LayerMaskRole.NORMAL,
     val meshOffsets: List<MeshVertexOffset> = emptyList(),
     val particleConfig: ParticleConfig = ParticleConfig()
 )

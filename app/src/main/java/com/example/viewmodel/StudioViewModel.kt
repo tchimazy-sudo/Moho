@@ -20,8 +20,10 @@ import com.example.model.BooleanOp
 import com.example.model.CameraState
 import com.example.model.EasingType
 import com.example.model.FillStyle
+import com.example.model.GroupMaskMode
 import com.example.model.InspectorTab
 import com.example.model.Keyframe
+import com.example.model.LayerMaskRole
 import com.example.model.LayerType
 import com.example.model.MeshVertexOffset
 import com.example.model.OfflineSfx
@@ -30,6 +32,7 @@ import com.example.model.ParticlePreset
 import com.example.model.SceneSerializer
 import com.example.model.ShapeKind
 import com.example.model.SmartBoneAction
+import com.example.model.StrokeMaskRole
 import com.example.model.StudioAction
 import com.example.model.StudioLayer
 import com.example.model.StudioScene
@@ -70,6 +73,7 @@ enum class SelectTargetMode(val label: String) {
 }
 
 enum class BindPointsMode(val label: String) {
+    SELECT("Select Pt"),
     BIND("Bind Pt"),
     UNBIND("Unbind Pt")
 }
@@ -95,6 +99,7 @@ data class StudioUiState(
     val selectedShapeKind: ShapeKind = ShapeKind.RECT,
     val activeFillStyle: FillStyle = FillStyle.SOLID,
     val activeBooleanOp: BooleanOp = BooleanOp.NONE,
+    val activeStrokeMaskRole: StrokeMaskRole = StrokeMaskRole.NORMAL,
     val strokeColorHex: Long = 0xFF0F172A,
     val fillColorHex: Long = 0xFF38BDF8,
     val fillSecondaryColorHex: Long = 0xFFE5B84B,
@@ -131,9 +136,10 @@ data class StudioUiState(
     val selectedStrokeIds: Set<String> = emptySet(),
     val selectedPointIndex: Int? = null,
     val selectedPoints: Set<Pair<String, Int>> = emptySet(),
+    val multiPointSelect: Boolean = false,
     val selectAllActive: Boolean = false,
     val selectMode: SelectTargetMode = SelectTargetMode.AUTO,
-    val bindPointsMode: BindPointsMode = BindPointsMode.BIND,
+    val bindPointsMode: BindPointsMode = BindPointsMode.SELECT,
     val referenceImageUri: String? = null,
     val referenceOpacity: Float = 0.35f,
     val showReferenceImage: Boolean = true,
@@ -348,17 +354,24 @@ class StudioViewModel(
         _uiState.update { it.copy(selectedLayerId = id) }
     }
 
-    fun selectBone(id: String) {
+    fun selectBone(id: String, preservePointSelection: Boolean = false) {
         _uiState.update {
-            it.copy(
-                selectedBoneId = id,
-                selectedStrokeId = null,
-                selectedStrokeIds = emptySet(),
-                selectedPointIndex = null,
-                selectedPoints = emptySet(),
-                selectAllActive = false,
-                referenceSelected = false
-            )
+            if (preservePointSelection) {
+                it.copy(
+                    selectedBoneId = id,
+                    referenceSelected = false
+                )
+            } else {
+                it.copy(
+                    selectedBoneId = id,
+                    selectedStrokeId = null,
+                    selectedStrokeIds = emptySet(),
+                    selectedPointIndex = null,
+                    selectedPoints = emptySet(),
+                    selectAllActive = false,
+                    referenceSelected = false
+                )
+            }
         }
     }
 
@@ -377,17 +390,118 @@ class StudioViewModel(
         }
     }
 
+    fun clearPointSelection() {
+        _uiState.update {
+            it.copy(
+                selectedStrokeId = null,
+                selectedStrokeIds = emptySet(),
+                selectedPointIndex = null,
+                selectedPoints = emptySet(),
+                selectAllActive = false,
+                statusMessage = "Cleared point selection"
+            )
+        }
+    }
+
     fun setBindPointsMode(mode: BindPointsMode) {
         _uiState.update {
             it.copy(
                 bindPointsMode = mode,
-                statusMessage = if (mode == BindPointsMode.BIND) {
-                    "Tap point or drag box to bind to selected bone"
-                } else {
-                    "Tap point or drag box to unbind"
+                statusMessage = when (mode) {
+                    BindPointsMode.SELECT -> "Tap points or drag box to select points, then tap Bind Sel Pt"
+                    BindPointsMode.BIND -> "Tap point or drag box to bind directly to selected bone"
+                    BindPointsMode.UNBIND -> "Tap point or drag box to unbind from bone"
                 }
             )
         }
+    }
+
+    fun toggleMultiPointSelect() {
+        _uiState.update {
+            val next = !it.multiPointSelect
+            it.copy(
+                multiPointSelect = next,
+                statusMessage = if (next) "Multi-Point Select ON — tap points to build selection" else "Multi-Point Select OFF"
+            )
+        }
+    }
+
+    fun selectAllPointsForBinding() {
+        val st = _uiState.value
+        val allIds = st.scene.layers
+            .filter { it.visible && !it.locked && it.type == LayerType.VECTOR }
+            .flatMap { it.strokes }
+            .map { it.id }
+            .toSet()
+        val allPoints = st.scene.layers
+            .filter { it.visible && !it.locked && it.type == LayerType.VECTOR }
+            .flatMap { layer ->
+                layer.strokes.flatMap { stroke ->
+                    stroke.points.indices.map { idx -> stroke.id to idx }
+                }
+            }
+            .toSet()
+        _uiState.update {
+            it.copy(
+                selectAllActive = true,
+                selectedStrokeIds = allIds,
+                selectedStrokeId = allIds.firstOrNull(),
+                selectedPointIndex = null,
+                selectedPoints = allPoints,
+                referenceSelected = false,
+                statusMessage = "Selected all ${allPoints.size} points — pick a bone & tap Bind Sel Pt"
+            )
+        }
+    }
+
+    fun togglePointSelectionAt(stageX: Float, stageY: Float, maxDist: Float = 64f): Boolean {
+        val st = _uiState.value
+        val eval = currentEvaluatedScene(st)
+        val candidateLayers = candidateVectorLayers(st)
+        var bestDist = maxDist
+        var bestLayerId: String? = null
+        var bestStrokeId: String? = null
+        var bestPointIndex: Int? = null
+
+        candidateLayers.forEach { layer ->
+            layer.strokes.forEach { stroke ->
+                stroke.points.forEachIndexed { idx, pt ->
+                    val (px, py) = resolvedPointStageCoords(pt, layer, eval)
+                    val d = hypot(px - stageX, py - stageY)
+                    if (d < bestDist) {
+                        bestDist = d
+                        bestLayerId = layer.id
+                        bestStrokeId = stroke.id
+                        bestPointIndex = idx
+                    }
+                }
+            }
+        }
+
+        val hitStroke = bestStrokeId ?: return false
+        val hitIdx = bestPointIndex ?: return false
+        val key = hitStroke to hitIdx
+        val currentPts = buildSet {
+            addAll(st.selectedPoints)
+            if (st.selectedStrokeId != null && st.selectedPointIndex != null) {
+                add(st.selectedStrokeId to st.selectedPointIndex)
+            }
+        }
+        val nextPts = if (key in currentPts) currentPts - key else currentPts + key
+        val nextStrokeIds = nextPts.map { it.first }.toSet()
+        _uiState.update {
+            it.copy(
+                selectedLayerId = bestLayerId ?: it.selectedLayerId,
+                selectedPoints = nextPts,
+                selectedStrokeIds = nextStrokeIds,
+                selectedStrokeId = nextPts.firstOrNull()?.first,
+                selectedPointIndex = if (nextPts.size == 1) nextPts.first().second else null,
+                selectAllActive = false,
+                referenceSelected = false,
+                statusMessage = if (nextPts.isEmpty()) "No points selected" else "${nextPts.size} point(s) selected"
+            )
+        }
+        return true
     }
 
     fun setSelectMode(mode: SelectTargetMode) {
@@ -601,6 +715,33 @@ class StudioViewModel(
     fun setShapeKind(kind: ShapeKind) = _uiState.update { it.copy(selectedShapeKind = kind) }
     fun setFillStyle(style: FillStyle) = _uiState.update { it.copy(activeFillStyle = style) }
     fun setBooleanOp(op: BooleanOp) = _uiState.update { it.copy(activeBooleanOp = op) }
+    fun setActiveStrokeMaskRole(role: StrokeMaskRole) = _uiState.update {
+        it.copy(
+            activeStrokeMaskRole = role,
+            statusMessage = "New shapes set to: ${role.label}"
+        )
+    }
+
+    fun setSelectedStrokesMaskRole(role: StrokeMaskRole) {
+        val st = _uiState.value
+        val targetIds = st.selectedStrokeIds.ifEmpty { listOfNotNull(st.selectedStrokeId).toSet() }
+        if (targetIds.isEmpty()) {
+            setActiveStrokeMaskRole(role)
+            return
+        }
+        pushSceneUpdate("Shape masking: ${role.label}") { sc ->
+            sc.copy(layers = sc.layers.map { l ->
+                if (l.locked || l.type != LayerType.VECTOR) l
+                else l.copy(strokes = l.strokes.map { s ->
+                    if (s.id !in targetIds) s
+                    else s.copy(
+                        maskRole = role,
+                        closed = if (role != StrokeMaskRole.NORMAL) true else s.closed
+                    )
+                })
+            })
+        }
+    }
     fun setStrokeColor(hex: Long) = _uiState.update { it.copy(strokeColorHex = hex) }
     fun setFillColor(hex: Long) = _uiState.update { it.copy(fillColorHex = hex) }
     fun setFillSecondaryColor(hex: Long) = _uiState.update { it.copy(fillSecondaryColorHex = hex) }
@@ -834,13 +975,24 @@ class StudioViewModel(
         }
 
         return if (bestLayerId != null && bestStrokeId != null && bestPointIndex != null) {
+            val key = bestStrokeId!! to bestPointIndex!!
             _uiState.update {
+                val nextPts = if (it.multiPointSelect) {
+                    buildSet {
+                        addAll(it.selectedPoints)
+                        if (it.selectedStrokeId != null && it.selectedPointIndex != null) {
+                            add(it.selectedStrokeId to it.selectedPointIndex)
+                        }
+                        add(key)
+                    }
+                } else setOf(key)
+                val nextStrokeIds = nextPts.map { p -> p.first }.toSet()
                 it.copy(
                     selectedLayerId = bestLayerId,
                     selectedStrokeId = bestStrokeId,
-                    selectedStrokeIds = setOf(bestStrokeId!!),
-                    selectedPointIndex = bestPointIndex,
-                    selectedPoints = setOf(bestStrokeId!! to bestPointIndex!!),
+                    selectedStrokeIds = nextStrokeIds,
+                    selectedPointIndex = if (nextPts.size == 1) bestPointIndex else null,
+                    selectedPoints = nextPts,
                     selectAllActive = false,
                     referenceSelected = false
                 )
@@ -1453,8 +1605,254 @@ class StudioViewModel(
             expanded = true
         )
         pushSceneUpdate("Grouped into Group Folder") { sc ->
-            val updated = sc.layers.map { if (it.id == selId) it.copy(parentGroupId = group.id) else it }
+            val updated = sc.layers.map { if (it.id == selId && it.type != LayerType.GROUP) it.copy(parentGroupId = group.id) else it }
             sc.copy(layers = listOf(group) + updated)
+        }
+    }
+
+    fun setLayerGroupMaskMode(groupId: String, mode: GroupMaskMode) {
+        pushSceneUpdate("Group Masking: ${mode.label}") { sc ->
+            sc.copy(layers = sc.layers.map { l ->
+                if (l.id == groupId && l.type == LayerType.GROUP) l.copy(groupMaskMode = mode) else l
+            })
+        }
+    }
+
+    fun setLayerMaskRole(layerId: String, role: LayerMaskRole) {
+        pushSceneUpdate("Layer Mask Role: ${role.label}") { sc ->
+            val target = sc.layers.firstOrNull { it.id == layerId }
+            val parentId = target?.parentGroupId
+            sc.copy(layers = sc.layers.map { l ->
+                when {
+                    l.id == layerId -> l.copy(maskRole = role)
+                    l.id == parentId && l.type == LayerType.GROUP &&
+                        l.groupMaskMode == GroupMaskMode.NONE &&
+                        (role == LayerMaskRole.ADD_TO_MASK || role == LayerMaskRole.SUBTRACT_FROM_MASK) -> {
+                        l.copy(groupMaskMode = if (role == LayerMaskRole.ADD_TO_MASK) GroupMaskMode.HIDE_ALL else GroupMaskMode.REVEAL_ALL)
+                    }
+                    else -> l
+                }
+            })
+        }
+    }
+
+    fun assignLayerToGroup(layerId: String, groupId: String?) {
+        if (layerId == groupId) return
+        pushSceneUpdate(if (groupId != null) "Moved layer into group" else "Removed layer from group") { sc ->
+            sc.copy(layers = sc.layers.map { l ->
+                if (l.id == layerId && l.type != LayerType.GROUP) l.copy(parentGroupId = groupId) else l
+            })
+        }
+    }
+
+    fun createMaskGroupFromSelectedLayer() {
+        val st = _uiState.value
+        val sel = st.scene.layers.firstOrNull { it.id == st.selectedLayerId }
+        val maskStroke = VectorStroke(
+            id = UUID.randomUUID().toString(),
+            shapeKind = ShapeKind.ELLIPSE,
+            points = listOf(VectorPoint(710f, 300f), VectorPoint(1210f, 780f)),
+            strokeColorHex = 0xFFA855F7,
+            fillColorHex = 0xFFA855F7,
+            strokeWidth = 6f,
+            closed = true
+        )
+
+        if (sel != null && sel.type == LayerType.GROUP) {
+            val hasMaskChild = st.scene.layers.any {
+                it.parentGroupId == sel.id && (it.maskRole == LayerMaskRole.ADD_TO_MASK || it.maskRole == LayerMaskRole.SUBTRACT_FROM_MASK)
+            }
+            if (hasMaskChild) {
+                setLayerGroupMaskMode(sel.id, GroupMaskMode.HIDE_ALL)
+                return
+            }
+            val maskLayer = StudioLayer(
+                id = UUID.randomUUID().toString(),
+                name = "Mask Reveal Shape",
+                type = LayerType.VECTOR,
+                parentGroupId = sel.id,
+                zDepth = sel.zDepth + 0.1f,
+                maskRole = LayerMaskRole.ADD_TO_MASK,
+                strokes = listOf(maskStroke)
+            )
+            pushSceneUpdate("Enabled Hide All Masking on ${sel.name}") { sc ->
+                sc.copy(layers = sc.layers.map {
+                    if (it.id == sel.id) it.copy(groupMaskMode = GroupMaskMode.HIDE_ALL, expanded = true) else it
+                } + maskLayer)
+            }
+            _uiState.update {
+                it.copy(
+                    selectedLayerId = maskLayer.id,
+                    selectedStrokeId = maskStroke.id,
+                    selectedStrokeIds = setOf(maskStroke.id)
+                )
+            }
+            return
+        }
+
+        val groupId = UUID.randomUUID().toString()
+        val group = StudioLayer(
+            id = groupId,
+            name = "Mask Group",
+            type = LayerType.GROUP,
+            expanded = true,
+            groupMaskMode = GroupMaskMode.HIDE_ALL
+        )
+        val maskLayer = StudioLayer(
+            id = UUID.randomUUID().toString(),
+            name = "Mask Reveal Shape",
+            type = LayerType.VECTOR,
+            parentGroupId = groupId,
+            zDepth = (sel?.zDepth ?: 0f) + 0.2f,
+            maskRole = LayerMaskRole.ADD_TO_MASK,
+            strokes = listOf(maskStroke)
+        )
+        if (sel != null && sel.type != LayerType.BONE) {
+            pushSceneUpdate("Created Mask Group with ${sel.name}") { sc ->
+                val updated = sc.layers.map {
+                    if (it.id == sel.id) it.copy(parentGroupId = groupId, maskRole = LayerMaskRole.NORMAL) else it
+                }
+                sc.copy(layers = listOf(group) + updated + maskLayer)
+            }
+        } else {
+            val contentStroke = VectorStroke(
+                id = UUID.randomUUID().toString(),
+                shapeKind = ShapeKind.RECT,
+                points = listOf(VectorPoint(640f, 240f), VectorPoint(1280f, 840f)),
+                strokeColorHex = st.strokeColorHex,
+                fillColorHex = st.fillColorHex,
+                strokeWidth = 8f,
+                closed = true
+            )
+            val contentLayer = StudioLayer(
+                id = UUID.randomUUID().toString(),
+                name = "Masked Artwork",
+                type = LayerType.VECTOR,
+                parentGroupId = groupId,
+                maskRole = LayerMaskRole.NORMAL,
+                strokes = listOf(contentStroke)
+            )
+            pushSceneUpdate("Created Mask Group (Hide All)") { sc ->
+                sc.copy(layers = listOf(group) + sc.layers + listOf(contentLayer, maskLayer))
+            }
+        }
+        _uiState.update {
+            it.copy(
+                selectedLayerId = maskLayer.id,
+                selectedStrokeId = maskStroke.id,
+                selectedStrokeIds = setOf(maskStroke.id)
+            )
+        }
+    }
+
+    fun addMaskLayerToGroup(groupId: String? = null, subtract: Boolean = false) {
+        val st = _uiState.value
+        val sel = st.scene.layers.firstOrNull { it.id == st.selectedLayerId }
+        val resolvedGroupId = groupId
+            ?: sel?.takeIf { it.type == LayerType.GROUP }?.id
+            ?: sel?.parentGroupId
+            ?: st.scene.layers.firstOrNull { it.type == LayerType.GROUP }?.id
+
+        if (resolvedGroupId == null) {
+            createMaskGroupFromSelectedLayer()
+            return
+        }
+
+        val role = if (subtract) LayerMaskRole.SUBTRACT_FROM_MASK else LayerMaskRole.ADD_TO_MASK
+        val maskStroke = VectorStroke(
+            id = UUID.randomUUID().toString(),
+            shapeKind = if (subtract) ShapeKind.RECT else ShapeKind.ELLIPSE,
+            points = if (subtract) {
+                listOf(VectorPoint(860f, 440f), VectorPoint(1060f, 640f))
+            } else {
+                listOf(VectorPoint(710f, 300f), VectorPoint(1210f, 780f))
+            },
+            strokeColorHex = if (subtract) 0xFFF97316 else 0xFFA855F7,
+            fillColorHex = if (subtract) 0xFFF97316 else 0xFFA855F7,
+            strokeWidth = 6f,
+            closed = true
+        )
+        val maskLayer = StudioLayer(
+            id = UUID.randomUUID().toString(),
+            name = if (subtract) "Cutout Mask" else "Add Mask",
+            type = LayerType.VECTOR,
+            parentGroupId = resolvedGroupId,
+            maskRole = role,
+            strokes = listOf(maskStroke)
+        )
+        pushSceneUpdate("Added ${role.label} layer") { sc ->
+            val updated = sc.layers.map { l ->
+                if (l.id == resolvedGroupId && l.type == LayerType.GROUP) {
+                    val nextMode = if (l.groupMaskMode == GroupMaskMode.NONE) {
+                        if (subtract) GroupMaskMode.REVEAL_ALL else GroupMaskMode.HIDE_ALL
+                    } else l.groupMaskMode
+                    l.copy(groupMaskMode = nextMode, expanded = true)
+                } else l
+            }
+            sc.copy(layers = updated + maskLayer)
+        }
+        _uiState.update {
+            it.copy(
+                selectedLayerId = maskLayer.id,
+                selectedStrokeId = maskStroke.id,
+                selectedStrokeIds = setOf(maskStroke.id)
+            )
+        }
+    }
+
+    fun addMaskShapeToActiveLayer(subtract: Boolean = false) {
+        val st = _uiState.value
+        val role = if (subtract) StrokeMaskRole.MASK_SUBTRACT else StrokeMaskRole.MASK_ADD
+        val current = st.scene.layers.firstOrNull { it.id == st.selectedLayerId }
+        val target = if (current != null && !current.locked && current.type == LayerType.VECTOR) {
+            current
+        } else {
+            st.scene.layers.firstOrNull { !it.locked && it.type == LayerType.VECTOR }
+        }
+        val maskStroke = VectorStroke(
+            id = UUID.randomUUID().toString(),
+            shapeKind = if (subtract) ShapeKind.RECT else ShapeKind.ELLIPSE,
+            points = if (subtract) {
+                listOf(VectorPoint(860f, 440f), VectorPoint(1060f, 640f))
+            } else {
+                listOf(VectorPoint(720f, 310f), VectorPoint(1200f, 770f))
+            },
+            strokeColorHex = if (subtract) 0xFFF97316 else 0xFFA855F7,
+            fillColorHex = if (subtract) 0xFFF97316 else 0xFFA855F7,
+            strokeWidth = 6f,
+            maskRole = role,
+            closed = true
+        )
+        if (target == null) {
+            val layer = StudioLayer(
+                id = UUID.randomUUID().toString(),
+                name = "Masked Vector",
+                type = LayerType.VECTOR,
+                strokes = listOf(maskStroke)
+            )
+            pushSceneUpdate("Added ${role.label} shape") { sc -> sc.copy(layers = sc.layers + layer) }
+            _uiState.update {
+                it.copy(
+                    selectedLayerId = layer.id,
+                    selectedStrokeId = maskStroke.id,
+                    selectedStrokeIds = setOf(maskStroke.id),
+                    activeTool = ToolType.SELECT
+                )
+            }
+        } else {
+            pushSceneUpdate("Added ${role.label} shape to ${target.name}") { sc ->
+                sc.copy(layers = sc.layers.map { l ->
+                    if (l.id == target.id) l.copy(strokes = l.strokes + maskStroke) else l
+                })
+            }
+            _uiState.update {
+                it.copy(
+                    selectedLayerId = target.id,
+                    selectedStrokeId = maskStroke.id,
+                    selectedStrokeIds = setOf(maskStroke.id),
+                    activeTool = ToolType.SELECT
+                )
+            }
         }
     }
 

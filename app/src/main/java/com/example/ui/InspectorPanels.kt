@@ -80,11 +80,14 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.model.BooleanOp
 import com.example.model.FillStyle
+import com.example.model.GroupMaskMode
 import com.example.model.InspectorTab
+import com.example.model.LayerMaskRole
 import com.example.model.LayerType
 import com.example.model.OfflineSfx
 import com.example.model.ParticlePreset
 import com.example.model.ShapeKind
+import com.example.model.StrokeMaskRole
 import com.example.model.StudioLayer
 import com.example.ui.theme.BoneRuby
 import com.example.ui.theme.CameraEmerald
@@ -221,36 +224,71 @@ private fun LayersTabContent(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Button(
                 onClick = { viewModel.groupSelectedLayer() },
                 colors = ButtonDefaults.buttonColors(containerColor = StudioPanelElevated, contentColor = TextPrimary),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
                     .testTag("group_layer_button")
             ) {
-                Icon(Icons.Default.Folder, contentDescription = null, tint = ProGold, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Group Layer", fontSize = 14.sp)
+                Icon(Icons.Default.Folder, contentDescription = null, tint = ProGold, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Group", fontSize = 13.sp, maxLines = 1)
+            }
+            Button(
+                onClick = { viewModel.createMaskGroupFromSelectedLayer() },
+                colors = ButtonDefaults.buttonColors(containerColor = SmartBoneViolet.copy(alpha = 0.25f), contentColor = TextPrimary),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("create_mask_group_button")
+            ) {
+                Text("+ Mask Group", fontSize = 12.sp, color = SmartBoneViolet, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = { viewModel.addMaskShapeToActiveLayer(subtract = false) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("add_mask_shape_button")
+            ) {
+                Text("+ Mask Shape", fontSize = 12.sp, color = VectorCyan, maxLines = 1)
             }
         }
 
-        // Layer list
+        // Layer list (grouped tree when not searching)
         val q = state.layerSearchQuery.trim()
-        val visibleLayers = state.scene.layers.filter { layer ->
-            val matchesQuery = q.isEmpty() || layer.name.contains(q, ignoreCase = true)
-            val parent = layer.parentGroupId?.let { pid -> state.scene.layers.firstOrNull { it.id == pid } }
-            val parentExpanded = parent?.expanded ?: true
-            matchesQuery && (q.isNotEmpty() || parentExpanded)
+        val allGroups = state.scene.layers.filter { it.type == LayerType.GROUP }
+        val groupIds = allGroups.map { it.id }.toSet()
+        val visibleLayers = if (q.isNotEmpty()) {
+            state.scene.layers.filter { it.name.contains(q, ignoreCase = true) }
+        } else {
+            buildList {
+                state.scene.layers.forEach { layer ->
+                    if (layer.type == LayerType.GROUP) {
+                        add(layer)
+                        if (layer.expanded) {
+                            addAll(state.scene.layers.filter { it.parentGroupId == layer.id && it.type != LayerType.GROUP })
+                        }
+                    } else if (layer.parentGroupId == null || layer.parentGroupId !in groupIds) {
+                        add(layer)
+                    }
+                }
+            }
         }
 
         visibleLayers.forEach { layer ->
             LayerRowCard(
                 layer = layer,
                 selected = layer.id == state.selectedLayerId,
-                isChild = layer.parentGroupId != null,
+                isChild = layer.parentGroupId != null && layer.parentGroupId in groupIds,
+                allGroups = allGroups,
                 viewModel = viewModel
             )
         }
@@ -293,6 +331,7 @@ private fun LayerRowCard(
     layer: StudioLayer,
     selected: Boolean,
     isChild: Boolean,
+    allGroups: List<StudioLayer>,
     viewModel: StudioViewModel
 ) {
     val typeColor = when (layer.type) {
@@ -360,10 +399,18 @@ private fun LayerRowCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val maskHint = when {
+                    layer.type == LayerType.GROUP && layer.groupMaskMode != GroupMaskMode.NONE -> " • ${layer.groupMaskMode.label}"
+                    layer.type != LayerType.GROUP && layer.maskRole != LayerMaskRole.NORMAL -> " • ${layer.maskRole.label}"
+                    layer.type == LayerType.VECTOR && layer.strokes.any { it.maskRole != StrokeMaskRole.NORMAL } -> " • Shape Mask"
+                    else -> ""
+                }
                 Text(
-                    text = "Op ${(layer.opacity * 100).toInt()}% • Z ${String.format("%.1f", layer.zDepth)}",
+                    text = "Op ${(layer.opacity * 100).toInt()}% • Z ${String.format("%.1f", layer.zDepth)}$maskHint",
                     style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary
+                    color = if (maskHint.isNotEmpty()) SmartBoneViolet else TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             IconButton(
@@ -590,6 +637,151 @@ private fun LayerRowCard(
                     }
                 }
             }
+
+            // Masking Settings (Group / Layer / Shape)
+            if (layer.type == LayerType.GROUP) {
+                HorizontalDivider(color = StudioBorderSubtle, modifier = Modifier.padding(vertical = 4.dp))
+                Text(
+                    text = "Group Masking Mode",
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                    color = SmartBoneViolet
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    GroupMaskMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = layer.groupMaskMode == mode,
+                            onClick = { viewModel.setLayerGroupMaskMode(layer.id, mode) },
+                            label = { Text(mode.label, fontSize = 12.sp) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("group_mask_mode_${mode.name.lowercase()}"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = SmartBoneViolet.copy(alpha = 0.28f),
+                                selectedLabelColor = TextPrimary
+                            )
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { viewModel.addMaskLayerToGroup(layer.id, subtract = false) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("group_add_mask_layer_btn"),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                    ) {
+                        Text("+ Mask Layer", fontSize = 12.sp, color = SmartBoneViolet, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.addMaskLayerToGroup(layer.id, subtract = true) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("group_add_cutout_layer_btn"),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                    ) {
+                        Text("+ Cutout Layer", fontSize = 12.sp, color = PhysicsOrange, maxLines = 1)
+                    }
+                }
+            } else if (layer.type != LayerType.BONE) {
+                HorizontalDivider(color = StudioBorderSubtle, modifier = Modifier.padding(vertical = 4.dp))
+                Text(
+                    text = "Layer Masking & Group",
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                    color = SmartBoneViolet
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    LayerMaskRole.entries.forEach { role ->
+                        FilterChip(
+                            selected = layer.maskRole == role,
+                            onClick = { viewModel.setLayerMaskRole(layer.id, role) },
+                            label = { Text(role.label, fontSize = 12.sp) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("layer_mask_role_${role.name.lowercase()}"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = when (role) {
+                                    LayerMaskRole.ADD_TO_MASK -> SmartBoneViolet.copy(alpha = 0.28f)
+                                    LayerMaskRole.SUBTRACT_FROM_MASK -> PhysicsOrange.copy(alpha = 0.28f)
+                                    LayerMaskRole.IGNORE_MASK -> CameraEmerald.copy(alpha = 0.24f)
+                                    LayerMaskRole.NORMAL -> VectorCyan.copy(alpha = 0.22f)
+                                },
+                                selectedLabelColor = TextPrimary
+                            )
+                        )
+                    }
+                }
+                if (allGroups.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Group:", fontSize = 12.sp, color = TextSecondary)
+                        FilterChip(
+                            selected = layer.parentGroupId == null,
+                            onClick = { viewModel.assignLayerToGroup(layer.id, null) },
+                            label = { Text("None", fontSize = 12.sp) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                        allGroups.forEach { grp ->
+                            FilterChip(
+                                selected = layer.parentGroupId == grp.id,
+                                onClick = { viewModel.assignLayerToGroup(layer.id, grp.id) },
+                                label = { Text(grp.name, fontSize = 12.sp) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = ProGold.copy(alpha = 0.24f),
+                                    selectedLabelColor = ProGoldBright
+                                )
+                            )
+                        }
+                    }
+                }
+                if (layer.type == LayerType.VECTOR) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.addMaskShapeToActiveLayer(subtract = false) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("layer_add_mask_shape_btn"),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                        ) {
+                            Text("+ Mask Shape", fontSize = 12.sp, color = SmartBoneViolet, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.addMaskShapeToActiveLayer(subtract = true) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("layer_add_cutout_shape_btn"),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                        ) {
+                            Text("+ Cutout Shape", fontSize = 12.sp, color = PhysicsOrange, maxLines = 1)
+                        }
+                    }
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -665,6 +857,7 @@ private fun BonesTabContent(
             }
         }
 
+        val selPtCount = if (state.selectedPoints.isNotEmpty()) state.selectedPoints.size else if (state.selectedPointIndex != null) 1 else 0
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(
                 onClick = { viewModel.bindSelectedPointsToBone() },
@@ -674,7 +867,12 @@ private fun BonesTabContent(
                     .testTag("bones_bind_selected_points_btn"),
                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
             ) {
-                Text("Bind Sel Pt", fontSize = 12.sp, color = ProGold, maxLines = 1)
+                Text(
+                    text = if (selPtCount > 0) "Bind Sel ($selPtCount)" else "Bind Sel Pt",
+                    fontSize = 12.sp,
+                    color = ProGold,
+                    maxLines = 1
+                )
             }
             OutlinedButton(
                 onClick = { viewModel.bindAllPointsToBone() },
@@ -723,7 +921,7 @@ private fun BonesTabContent(
                     .clip(RoundedCornerShape(6.dp))
                     .background(if (selected) BoneRuby.copy(alpha = 0.2f) else StudioPanelSurface)
                     .border(1.dp, if (selected) BoneRuby else StudioBorderSubtle, RoundedCornerShape(6.dp))
-                    .clickable { viewModel.selectBone(bone.id) }
+                    .clickable { viewModel.selectBone(bone.id, preservePointSelection = true) }
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween

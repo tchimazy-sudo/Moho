@@ -66,13 +66,16 @@ import com.example.model.FillStyle
 import com.example.model.LayerType
 import com.example.model.ParticlePreset
 import com.example.model.ShapeKind
+import com.example.model.StrokeMaskRole
 import com.example.model.StudioLayer
 import com.example.model.ToolType
 import com.example.ui.theme.BoneRuby
 import com.example.ui.theme.CameraEmerald
+import com.example.ui.theme.PhysicsOrange
 import com.example.ui.theme.ProGold
 import com.example.ui.theme.ProGoldBright
 import com.example.ui.theme.ProGoldDim
+import com.example.ui.theme.SmartBoneViolet
 import com.example.ui.theme.StudioBorderSubtle
 import com.example.ui.theme.StudioMenuBar
 import com.example.ui.theme.StudioObsidian
@@ -204,6 +207,18 @@ fun TopMenuAndOptionsBar(
                 DropdownMenuItem(
                     text = { Text("+ Group Folder", fontSize = 14.sp) },
                     onClick = { close(); viewModel.addLayer(LayerType.GROUP) }
+                )
+                DropdownMenuItem(
+                    text = { Text("+ Mask Group (Hide All)", fontSize = 14.sp) },
+                    onClick = { close(); viewModel.createMaskGroupFromSelectedLayer() }
+                )
+                DropdownMenuItem(
+                    text = { Text("+ Mask Shape (Reveal)", fontSize = 14.sp) },
+                    onClick = { close(); viewModel.addMaskShapeToActiveLayer(subtract = false) }
+                )
+                DropdownMenuItem(
+                    text = { Text("+ Mask Cutout Shape", fontSize = 14.sp) },
+                    onClick = { close(); viewModel.addMaskShapeToActiveLayer(subtract = true) }
                 )
                 DropdownMenuItem(
                     text = { Text("+ Switch Layer", fontSize = 14.sp) },
@@ -447,6 +462,18 @@ private fun ToolOptionsBar(
                         )
                     )
                 }
+                FilterChip(
+                    selected = state.multiPointSelect,
+                    onClick = { viewModel.toggleMultiPointSelect() },
+                    label = { Text("Multi-Pt", fontSize = 14.sp) },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("select_multi_pt_toggle"),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = VectorCyan.copy(alpha = 0.22f),
+                        selectedLabelColor = VectorCyan
+                    )
+                )
                 if (state.selectAllActive || state.selectedStrokeIds.isNotEmpty() || state.selectedPoints.isNotEmpty() || state.selectedBoneId != null || state.referenceSelected) {
                     FilterChip(
                         selected = false,
@@ -463,12 +490,17 @@ private fun ToolOptionsBar(
                     state.selectedStrokeIds.isNotEmpty()
                 if (hasVectorSel && state.scene.bones.isNotEmpty()) {
                     val targetBoneName = selectedBone?.name ?: state.scene.bones.first().name
+                    val ptBadgeCount = if (state.selectedPoints.isNotEmpty()) state.selectedPoints.size else if (state.selectedPointIndex != null) 1 else 0
                     FilterChip(
                         selected = false,
                         onClick = { viewModel.bindSelectedPointsToBone() },
                         label = {
                             Text(
-                                text = if (state.selectAllActive) "Bind All -> $targetBoneName" else "Bind Pt -> $targetBoneName",
+                                text = when {
+                                    state.selectAllActive -> "Bind All -> $targetBoneName"
+                                    ptBadgeCount > 0 -> "Bind $ptBadgeCount Pt -> $targetBoneName"
+                                    else -> "Bind Shape -> $targetBoneName"
+                                },
                                 fontSize = 14.sp
                             )
                         },
@@ -488,6 +520,30 @@ private fun ToolOptionsBar(
                             .heightIn(min = 48.dp)
                             .testTag("topbar_select_unbind_points_btn")
                     )
+                }
+                val selectedStrokeObjs = state.scene.layers
+                    .flatMap { it.strokes }
+                    .filter { it.id == state.selectedStrokeId || it.id in state.selectedStrokeIds }
+                if (selectedStrokeObjs.isNotEmpty()) {
+                    val currentStrokeRole = selectedStrokeObjs.first().maskRole
+                    StrokeMaskRole.entries.forEach { role ->
+                        FilterChip(
+                            selected = currentStrokeRole == role,
+                            onClick = { viewModel.setSelectedStrokesMaskRole(role) },
+                            label = { Text(role.label, fontSize = 13.sp) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("topbar_select_stroke_mask_${role.name.lowercase()}"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = when (role) {
+                                    StrokeMaskRole.MASK_ADD -> SmartBoneViolet.copy(alpha = 0.28f)
+                                    StrokeMaskRole.MASK_SUBTRACT -> PhysicsOrange.copy(alpha = 0.28f)
+                                    StrokeMaskRole.NORMAL -> VectorCyan.copy(alpha = 0.22f)
+                                },
+                                selectedLabelColor = TextPrimary
+                            )
+                        )
+                    }
                 }
                 if (selectedLayer?.type == LayerType.IMAGE) {
                     ImageLayerQuickOptions(
@@ -518,6 +574,42 @@ private fun ToolOptionsBar(
                             )
                         )
                     }
+                    FilterChip(
+                        selected = state.selectAllActive,
+                        onClick = { viewModel.selectAllPointsForBinding() },
+                        label = { Text("Sel All Pts", fontSize = 13.sp) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("topbar_bind_sel_all_pts_btn"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = ProGold.copy(alpha = 0.22f),
+                            selectedLabelColor = ProGoldBright
+                        )
+                    )
+                    if (state.selectedPoints.isNotEmpty() || state.selectedPointIndex != null) {
+                        FilterChip(
+                            selected = false,
+                            onClick = { viewModel.clearPointSelection() },
+                            label = { Text("Clear Pts", fontSize = 13.sp) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("topbar_bind_clear_pts_btn")
+                        )
+                    }
+                    state.scene.bones.forEach { bone ->
+                        FilterChip(
+                            selected = bone.id == state.selectedBoneId,
+                            onClick = { viewModel.selectBone(bone.id, preservePointSelection = true) },
+                            label = { Text(bone.name, fontSize = 13.sp) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("topbar_bind_pick_bone_${bone.id}"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = BoneRuby.copy(alpha = 0.30f),
+                                selectedLabelColor = TextPrimary
+                            )
+                        )
+                    }
                 } else {
                     Text("Auto-Parent", fontSize = 14.sp, color = TextSecondary)
                     Switch(
@@ -526,12 +618,12 @@ private fun ToolOptionsBar(
                     )
                 }
                 if (selectedBone != null) {
-                    Text(
-                        text = "${selectedBone.name} (${selectedBone.angleDeg.toInt()}°) • Str ${String.format("%.1f", selectedBone.strength)}",
-                        fontSize = 14.sp,
-                        color = TextPrimary
-                    )
                     if (state.activeTool != ToolType.BIND_POINTS) {
+                        Text(
+                            text = "${selectedBone.name} (${selectedBone.angleDeg.toInt()}°) • Str ${String.format("%.1f", selectedBone.strength)}",
+                            fontSize = 14.sp,
+                            color = TextPrimary
+                        )
                         Slider(
                             value = selectedBone.strength,
                             onValueChange = { viewModel.setBoneStrength(selectedBone.id, it) },
@@ -540,10 +632,16 @@ private fun ToolOptionsBar(
                             colors = SliderDefaults.colors(thumbColor = ProGold, activeTrackColor = ProGold)
                         )
                     }
+                    val selPtCount = if (state.selectedPoints.isNotEmpty()) state.selectedPoints.size else if (state.selectedPointIndex != null) 1 else 0
                     FilterChip(
                         selected = false,
                         onClick = { viewModel.bindSelectedPointsToBone() },
-                        label = { Text("Bind Sel Pt", fontSize = 14.sp) },
+                        label = {
+                            Text(
+                                text = if (selPtCount > 0) "Bind Sel Pt ($selPtCount)" else "Bind Sel Pt",
+                                fontSize = 14.sp
+                            )
+                        },
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("topbar_bone_bind_sel_pt_btn"),
@@ -601,6 +699,24 @@ private fun ToolOptionsBar(
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = VectorCyan.copy(alpha = 0.22f),
                             selectedLabelColor = VectorCyan
+                        )
+                    )
+                }
+                StrokeMaskRole.entries.forEach { role ->
+                    FilterChip(
+                        selected = state.activeStrokeMaskRole == role,
+                        onClick = { viewModel.setActiveStrokeMaskRole(role) },
+                        label = { Text(role.label, fontSize = 13.sp) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("draw_mask_role_${role.name.lowercase()}"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = when (role) {
+                                StrokeMaskRole.MASK_ADD -> SmartBoneViolet.copy(alpha = 0.28f)
+                                StrokeMaskRole.MASK_SUBTRACT -> PhysicsOrange.copy(alpha = 0.28f)
+                                StrokeMaskRole.NORMAL -> VectorCyan.copy(alpha = 0.22f)
+                            },
+                            selectedLabelColor = TextPrimary
                         )
                     )
                 }

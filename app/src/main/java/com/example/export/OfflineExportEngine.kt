@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
+import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.graphics.Shader
 import android.media.MediaCodec
@@ -22,13 +23,17 @@ import com.example.engine.EvaluatedScene
 import com.example.engine.SceneEvaluator
 import com.example.model.BooleanOp
 import com.example.model.FillStyle
+import com.example.model.GroupMaskMode
+import com.example.model.LayerMaskRole
 import com.example.model.LayerType
 import com.example.model.ParticlePreset
 import com.example.model.SceneSerializer
 import com.example.model.ShapeKind
+import com.example.model.StrokeMaskRole
 import com.example.model.StudioLayer
 import com.example.model.StudioScene
 import com.example.model.VectorPoint
+import com.example.model.VectorStroke
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -468,16 +473,34 @@ object OfflineExportEngine {
         canvas.scale(cam.zoom * orbitScaleX, cam.zoom)
         canvas.translate(-scene.stageWidth / 2f - cam.panX, -scene.stageHeight / 2f - cam.panY)
 
-        val sortedLayers = scene.layers.sortedBy { it.zDepth }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 
-        sortedLayers.forEach { layer ->
-            if (!layer.visible) return@forEach
-            if (layer.type == LayerType.GROUP || layer.type == LayerType.BONE) return@forEach
+        val groupsById = scene.layers.filter { it.type == LayerType.GROUP }.associateBy { it.id }
+        val childrenByGroup = scene.layers
+            .filter { it.parentGroupId != null && it.parentGroupId in groupsById && it.type != LayerType.GROUP && it.type != LayerType.BONE }
+            .groupBy { it.parentGroupId!! }
+            .mapValues { (_, list) -> list.sortedBy { it.zDepth } }
 
+        val topLevelNodes = scene.layers
+            .filter { it.type != LayerType.BONE && (it.type == LayerType.GROUP || it.parentGroupId == null || it.parentGroupId !in groupsById) }
+            .sortedBy { it.zDepth }
+
+        val maskLeft = -400f
+        val maskTop = -400f
+        val maskRight = scene.stageWidth + 400f
+        val maskBottom = scene.stageHeight + 400f
+
+        fun drawSingleExportLayer(
+            layer: StudioLayer,
+            groupOpacityMult: Float,
+            forceOpaqueMask: Boolean,
+            asMaskGeometry: Boolean
+        ) {
+            if (!layer.visible) return
             val (dx, dy) = eval.layerOffsets[layer.id] ?: (0f to 0f)
-            val alphaInt = ((eval.layerOpacities[layer.id] ?: layer.opacity) * 255).toInt().coerceIn(0, 255)
+            val rawOpacity = eval.layerOpacities[layer.id] ?: layer.opacity
+            val alphaInt = if (forceOpaqueMask) 255 else ((rawOpacity * groupOpacityMult) * 255).toInt().coerceIn(0, 255)
             val boundBone = scene.bones.firstOrNull { it.boundLayerId == layer.id }?.let { eval.bones[it.id] }
 
             canvas.save()
@@ -488,11 +511,102 @@ object OfflineExportEngine {
             }
 
             when (layer.type) {
-                LayerType.VECTOR -> drawVectorLayer(canvas, layer, eval.bones, boundBone, alphaInt, paint, strokePaint)
+                LayerType.VECTOR -> drawVectorLayer(
+                    canvas = canvas,
+                    layer = layer,
+                    evaluatedBones = eval.bones,
+                    layerBoundBone = boundBone,
+                    alphaInt = alphaInt,
+                    paint = paint,
+                    strokePaint = strokePaint,
+                    asMaskGeometry = asMaskGeometry,
+                    maskBounds = RectF(maskLeft, maskTop, maskRight, maskBottom)
+                )
                 LayerType.SWITCH -> drawSwitchLayer(canvas, layer, eval.activeSwitches[layer.id] ?: layer.activeSwitchOption, alphaInt, paint, strokePaint)
                 LayerType.PARTICLE -> drawParticleLayer(canvas, eval.particlesByLayer[layer.id].orEmpty(), alphaInt, paint)
                 LayerType.IMAGE -> drawImageLayer(canvas, layer, imageBitmaps[layer.id], scene, alphaInt, paint)
                 else -> Unit
+            }
+            canvas.restore()
+        }
+
+        topLevelNodes.forEach { node ->
+            if (!node.visible) return@forEach
+            if (node.type != LayerType.GROUP) {
+                drawSingleExportLayer(node, groupOpacityMult = 1f, forceOpaqueMask = false, asMaskGeometry = false)
+                return@forEach
+            }
+
+            val children = childrenByGroup[node.id].orEmpty().filter { it.visible }
+            val (gdx, gdy) = eval.layerOffsets[node.id] ?: (node.translateX to node.translateY)
+            val groupAlpha = (eval.layerOpacities[node.id] ?: node.opacity).coerceIn(0f, 1f)
+            val groupAlphaInt = (groupAlpha * 255).toInt().coerceIn(0, 255)
+
+            canvas.save()
+            canvas.translate(gdx, gdy)
+            when (node.groupMaskMode) {
+                GroupMaskMode.NONE -> {
+                    children.forEach { child ->
+                        drawSingleExportLayer(child, groupAlpha, forceOpaqueMask = false, asMaskGeometry = false)
+                    }
+                }
+                GroupMaskMode.HIDE_ALL -> {
+                    val normalChildren = children.filter { it.maskRole == LayerMaskRole.NORMAL }
+                    val addMaskChildren = children.filter { it.maskRole == LayerMaskRole.ADD_TO_MASK }
+                    val subMaskChildren = children.filter { it.maskRole == LayerMaskRole.SUBTRACT_FROM_MASK }
+                    val ignoreChildren = children.filter { it.maskRole == LayerMaskRole.IGNORE_MASK }
+
+                    val outerPaint = Paint().apply { alpha = groupAlphaInt }
+                    val outerSave = canvas.saveLayer(maskLeft, maskTop, maskRight, maskBottom, outerPaint)
+                    normalChildren.forEach { child ->
+                        drawSingleExportLayer(child, 1f, forceOpaqueMask = false, asMaskGeometry = false)
+                    }
+                    if (addMaskChildren.isNotEmpty() || subMaskChildren.isNotEmpty()) {
+                        val dstInPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
+                        val maskSave = canvas.saveLayer(maskLeft, maskTop, maskRight, maskBottom, dstInPaint)
+                        addMaskChildren.forEach { child ->
+                            drawSingleExportLayer(child, 1f, forceOpaqueMask = true, asMaskGeometry = true)
+                        }
+                        if (subMaskChildren.isNotEmpty()) {
+                            val dstOutPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) }
+                            val cutSave = canvas.saveLayer(maskLeft, maskTop, maskRight, maskBottom, dstOutPaint)
+                            subMaskChildren.forEach { child ->
+                                drawSingleExportLayer(child, 1f, forceOpaqueMask = true, asMaskGeometry = true)
+                            }
+                            canvas.restoreToCount(cutSave)
+                        }
+                        canvas.restoreToCount(maskSave)
+                    }
+                    canvas.restoreToCount(outerSave)
+
+                    ignoreChildren.forEach { child ->
+                        drawSingleExportLayer(child, groupAlpha, forceOpaqueMask = false, asMaskGeometry = false)
+                    }
+                }
+                GroupMaskMode.REVEAL_ALL -> {
+                    val revealedChildren = children.filter { it.maskRole == LayerMaskRole.NORMAL || it.maskRole == LayerMaskRole.ADD_TO_MASK }
+                    val subMaskChildren = children.filter { it.maskRole == LayerMaskRole.SUBTRACT_FROM_MASK }
+                    val ignoreChildren = children.filter { it.maskRole == LayerMaskRole.IGNORE_MASK }
+
+                    val outerPaint = Paint().apply { alpha = groupAlphaInt }
+                    val outerSave = canvas.saveLayer(maskLeft, maskTop, maskRight, maskBottom, outerPaint)
+                    revealedChildren.forEach { child ->
+                        drawSingleExportLayer(child, 1f, forceOpaqueMask = false, asMaskGeometry = false)
+                    }
+                    if (subMaskChildren.isNotEmpty()) {
+                        val dstOutPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) }
+                        val cutSave = canvas.saveLayer(maskLeft, maskTop, maskRight, maskBottom, dstOutPaint)
+                        subMaskChildren.forEach { child ->
+                            drawSingleExportLayer(child, 1f, forceOpaqueMask = true, asMaskGeometry = true)
+                        }
+                        canvas.restoreToCount(cutSave)
+                    }
+                    canvas.restoreToCount(outerSave)
+
+                    ignoreChildren.forEach { child ->
+                        drawSingleExportLayer(child, groupAlpha, forceOpaqueMask = false, asMaskGeometry = false)
+                    }
+                }
             }
             canvas.restore()
         }
@@ -557,7 +671,9 @@ object OfflineExportEngine {
         layerBoundBone: EvaluatedBone?,
         alphaInt: Int,
         paint: Paint,
-        strokePaint: Paint
+        strokePaint: Paint,
+        asMaskGeometry: Boolean = false,
+        maskBounds: RectF = RectF(-400f, -400f, 2320f, 1480f)
     ) {
         val meshMap = if (layer.smartWarpEnabled) {
             layer.meshOffsets.associateBy { it.row to it.col }
@@ -572,8 +688,7 @@ object OfflineExportEngine {
             return (rx + (off?.dx ?: 0f)) to (ry + (off?.dy ?: 0f))
         }
 
-        layer.strokes.forEach { stroke ->
-            if (stroke.points.isEmpty()) return@forEach
+        fun buildPath(stroke: VectorStroke): Path {
             val resolved = stroke.points.map { resolvePt(it) }
             val path = Path()
             when (stroke.shapeKind) {
@@ -600,15 +715,7 @@ object OfflineExportEngine {
                     }
                     path.close()
                 }
-                ShapeKind.TEXT -> {
-                    val p = resolved.first()
-                    paint.color = stroke.strokeColorHex.toInt()
-                    paint.alpha = alphaInt
-                    paint.textSize = (stroke.strokeWidth * 8f).coerceIn(36f, 120f)
-                    canvas.drawText(stroke.textContent.ifBlank { "Toonzity" }, p.first, p.second, paint)
-                    return@forEach
-                }
-                else -> {
+                else -> if (resolved.isNotEmpty()) {
                     path.moveTo(resolved.first().first, resolved.first().second)
                     for (i in 1 until resolved.size) {
                         path.lineTo(resolved[i].first, resolved[i].second)
@@ -616,7 +723,23 @@ object OfflineExportEngine {
                     if (stroke.closed) path.close()
                 }
             }
+            return path
+        }
 
+        fun drawStrokeNormal(stroke: VectorStroke) {
+            if (stroke.points.isEmpty()) return
+            if (stroke.shapeKind == ShapeKind.TEXT) {
+                val p = resolvePt(stroke.points.first())
+                paint.style = Paint.Style.FILL
+                paint.shader = null
+                paint.color = stroke.strokeColorHex.toInt()
+                paint.alpha = alphaInt
+                paint.textSize = (stroke.strokeWidth * 8f).coerceIn(36f, 120f)
+                canvas.drawText(stroke.textContent.ifBlank { "Toonzity" }, p.first, p.second, paint)
+                return
+            }
+
+            val path = buildPath(stroke)
             if (stroke.closed && stroke.booleanOp != BooleanOp.SUBTRACT) {
                 paint.style = Paint.Style.FILL
                 paint.shader = if (stroke.fillStyle == FillStyle.GRADIENT) {
@@ -630,13 +753,58 @@ object OfflineExportEngine {
                 paint.shader = null
             }
 
-            strokePaint.color = stroke.strokeColorHex.toInt()
+            strokePaint.color = if (stroke.booleanOp == BooleanOp.SUBTRACT) Color.WHITE else stroke.strokeColorHex.toInt()
             strokePaint.alpha = alphaInt
             strokePaint.strokeWidth = stroke.strokeWidth
             strokePaint.strokeCap = if (stroke.lineCapRound) Paint.Cap.ROUND else Paint.Cap.SQUARE
             strokePaint.strokeJoin = Paint.Join.ROUND
             canvas.drawPath(path, strokePaint)
         }
+
+        fun drawStrokeAsMask(stroke: VectorStroke) {
+            if (stroke.points.size < 2 || stroke.shapeKind == ShapeKind.TEXT) return
+            val path = buildPath(stroke)
+            paint.style = Paint.Style.FILL
+            paint.shader = null
+            paint.color = Color.BLACK
+            paint.alpha = 255
+            canvas.drawPath(path, paint)
+        }
+
+        if (asMaskGeometry) {
+            layer.strokes.forEach { drawStrokeAsMask(it) }
+            return
+        }
+
+        val normalStrokes = layer.strokes.filter { it.maskRole == StrokeMaskRole.NORMAL }
+        val addMaskStrokes = layer.strokes.filter { it.maskRole == StrokeMaskRole.MASK_ADD }
+        val subMaskStrokes = layer.strokes.filter { it.maskRole == StrokeMaskRole.MASK_SUBTRACT }
+
+        if (addMaskStrokes.isEmpty() && subMaskStrokes.isEmpty()) {
+            normalStrokes.forEach { drawStrokeNormal(it) }
+            return
+        }
+
+        val outerSave = canvas.saveLayer(maskBounds.left, maskBounds.top, maskBounds.right, maskBounds.bottom, null)
+        normalStrokes.forEach { drawStrokeNormal(it) }
+        if (addMaskStrokes.isNotEmpty()) {
+            val dstInPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
+            val maskSave = canvas.saveLayer(maskBounds.left, maskBounds.top, maskBounds.right, maskBounds.bottom, dstInPaint)
+            addMaskStrokes.forEach { drawStrokeAsMask(it) }
+            if (subMaskStrokes.isNotEmpty()) {
+                val dstOutPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) }
+                val cutSave = canvas.saveLayer(maskBounds.left, maskBounds.top, maskBounds.right, maskBounds.bottom, dstOutPaint)
+                subMaskStrokes.forEach { drawStrokeAsMask(it) }
+                canvas.restoreToCount(cutSave)
+            }
+            canvas.restoreToCount(maskSave)
+        } else if (subMaskStrokes.isNotEmpty()) {
+            val dstOutPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) }
+            val cutSave = canvas.saveLayer(maskBounds.left, maskBounds.top, maskBounds.right, maskBounds.bottom, dstOutPaint)
+            subMaskStrokes.forEach { drawStrokeAsMask(it) }
+            canvas.restoreToCount(cutSave)
+        }
+        canvas.restoreToCount(outerSave)
     }
 
     private fun drawSwitchLayer(
