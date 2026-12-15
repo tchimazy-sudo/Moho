@@ -67,6 +67,9 @@ object SceneSerializer {
                     pObj.put("x", pt.x.toDouble())
                     pObj.put("y", pt.y.toDouble())
                     pObj.put("c", pt.curvature.toDouble())
+                    if (pt.boundBoneId != null) pObj.put("boundBoneId", pt.boundBoneId)
+                    if (pt.bindLocalX != null) pObj.put("bindLocalX", pt.bindLocalX.toDouble())
+                    if (pt.bindLocalY != null) pObj.put("bindLocalY", pt.bindLocalY.toDouble())
                     ptsArr.put(pObj)
                 }
                 sObj.put("points", ptsArr)
@@ -238,7 +241,10 @@ object SceneSerializer {
                             VectorPoint(
                                 x = pObj.optDouble("x", 0.0).toFloat(),
                                 y = pObj.optDouble("y", 0.0).toFloat(),
-                                curvature = pObj.optDouble("c", 0.5).toFloat()
+                                curvature = pObj.optDouble("c", 0.5).toFloat(),
+                                boundBoneId = if (pObj.has("boundBoneId")) pObj.optString("boundBoneId").takeIf { it.isNotBlank() } else null,
+                                bindLocalX = if (pObj.has("bindLocalX")) pObj.optDouble("bindLocalX").toFloat() else null,
+                                bindLocalY = if (pObj.has("bindLocalY")) pObj.optDouble("bindLocalY").toFloat() else null
                             )
                         )
                     }

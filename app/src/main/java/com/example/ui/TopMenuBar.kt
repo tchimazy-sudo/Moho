@@ -68,6 +68,7 @@ import com.example.model.ParticlePreset
 import com.example.model.ShapeKind
 import com.example.model.StudioLayer
 import com.example.model.ToolType
+import com.example.ui.theme.BoneRuby
 import com.example.ui.theme.CameraEmerald
 import com.example.ui.theme.ProGold
 import com.example.ui.theme.ProGoldBright
@@ -80,6 +81,7 @@ import com.example.ui.theme.StudioPanelElevated
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VectorCyan
+import com.example.viewmodel.BindPointsMode
 import com.example.viewmodel.SelectTargetMode
 import com.example.viewmodel.StudioDialog
 import com.example.viewmodel.StudioUiState
@@ -445,7 +447,7 @@ private fun ToolOptionsBar(
                         )
                     )
                 }
-                if (state.selectAllActive || state.selectedStrokeIds.isNotEmpty() || state.selectedBoneId != null || state.referenceSelected) {
+                if (state.selectAllActive || state.selectedStrokeIds.isNotEmpty() || state.selectedPoints.isNotEmpty() || state.selectedBoneId != null || state.referenceSelected) {
                     FilterChip(
                         selected = false,
                         onClick = { viewModel.clearSelection() },
@@ -453,6 +455,38 @@ private fun ToolOptionsBar(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("select_clear_button")
+                    )
+                }
+                val hasVectorSel = state.selectAllActive ||
+                    state.selectedPoints.isNotEmpty() ||
+                    state.selectedPointIndex != null ||
+                    state.selectedStrokeIds.isNotEmpty()
+                if (hasVectorSel && state.scene.bones.isNotEmpty()) {
+                    val targetBoneName = selectedBone?.name ?: state.scene.bones.first().name
+                    FilterChip(
+                        selected = false,
+                        onClick = { viewModel.bindSelectedPointsToBone() },
+                        label = {
+                            Text(
+                                text = if (state.selectAllActive) "Bind All -> $targetBoneName" else "Bind Pt -> $targetBoneName",
+                                fontSize = 14.sp
+                            )
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("topbar_select_bind_points_btn"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = BoneRuby.copy(alpha = 0.22f),
+                            labelColor = TextPrimary
+                        )
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = { viewModel.unbindPointsFromSelectedBone() },
+                        label = { Text("Unbind Pt", fontSize = 14.sp) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("topbar_select_unbind_points_btn")
                     )
                 }
                 if (selectedLayer?.type == LayerType.IMAGE) {
@@ -468,31 +502,84 @@ private fun ToolOptionsBar(
                 }
             }
 
-            ToolType.BONE, ToolType.BONE_STRENGTH, ToolType.PIN_BONE, ToolType.REPARENT_BONE, ToolType.SMART_BONE -> {
-                Text("Auto-Parent", fontSize = 14.sp, color = TextSecondary)
-                Switch(
-                    checked = state.autoParentBone,
-                    onCheckedChange = { viewModel.toggleAutoParentBone() }
-                )
+            ToolType.BONE, ToolType.BONE_STRENGTH, ToolType.PIN_BONE, ToolType.REPARENT_BONE, ToolType.SMART_BONE, ToolType.BIND_POINTS -> {
+                if (state.activeTool == ToolType.BIND_POINTS) {
+                    BindPointsMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = state.bindPointsMode == mode,
+                            onClick = { viewModel.setBindPointsMode(mode) },
+                            label = { Text(mode.label, fontSize = 14.sp) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("bind_mode_${mode.name.lowercase()}"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = BoneRuby.copy(alpha = 0.28f),
+                                selectedLabelColor = TextPrimary
+                            )
+                        )
+                    }
+                } else {
+                    Text("Auto-Parent", fontSize = 14.sp, color = TextSecondary)
+                    Switch(
+                        checked = state.autoParentBone,
+                        onCheckedChange = { viewModel.toggleAutoParentBone() }
+                    )
+                }
                 if (selectedBone != null) {
                     Text(
                         text = "${selectedBone.name} (${selectedBone.angleDeg.toInt()}°) • Str ${String.format("%.1f", selectedBone.strength)}",
                         fontSize = 14.sp,
                         color = TextPrimary
                     )
-                    Slider(
-                        value = selectedBone.strength,
-                        onValueChange = { viewModel.setBoneStrength(selectedBone.id, it) },
-                        valueRange = 0.2f..3.0f,
-                        modifier = Modifier.width(120.dp),
-                        colors = SliderDefaults.colors(thumbColor = ProGold, activeTrackColor = ProGold)
+                    if (state.activeTool != ToolType.BIND_POINTS) {
+                        Slider(
+                            value = selectedBone.strength,
+                            onValueChange = { viewModel.setBoneStrength(selectedBone.id, it) },
+                            valueRange = 0.2f..3.0f,
+                            modifier = Modifier.width(120.dp),
+                            colors = SliderDefaults.colors(thumbColor = ProGold, activeTrackColor = ProGold)
+                        )
+                    }
+                    FilterChip(
+                        selected = false,
+                        onClick = { viewModel.bindSelectedPointsToBone() },
+                        label = { Text("Bind Sel Pt", fontSize = 14.sp) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("topbar_bone_bind_sel_pt_btn"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = BoneRuby.copy(alpha = 0.22f),
+                            labelColor = TextPrimary
+                        )
                     )
                     FilterChip(
                         selected = false,
-                        onClick = { viewModel.openDialog(StudioDialog.CREATE_SMART_BONE) },
-                        label = { Text("+ Smart Bone", fontSize = 14.sp) },
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        onClick = { viewModel.bindAllPointsToBone() },
+                        label = { Text("Bind All Pts", fontSize = 14.sp) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("topbar_bone_bind_all_pts_btn"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = ProGold.copy(alpha = 0.22f),
+                            labelColor = ProGoldBright
+                        )
                     )
+                    FilterChip(
+                        selected = false,
+                        onClick = { viewModel.unbindPointsFromSelectedBone() },
+                        label = { Text("Unbind Pts", fontSize = 14.sp) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("topbar_bone_unbind_pts_btn")
+                    )
+                    if (state.activeTool != ToolType.BIND_POINTS) {
+                        FilterChip(
+                            selected = false,
+                            onClick = { viewModel.openDialog(StudioDialog.CREATE_SMART_BONE) },
+                            label = { Text("+ Smart Bone", fontSize = 14.sp) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
                 }
             }
 

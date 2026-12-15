@@ -647,21 +647,75 @@ private fun BonesTabContent(
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(
                 onClick = { viewModel.bindSelectedLayerToBone() },
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("bones_bind_layer_btn")
             ) {
                 Text("Bind Layer", fontSize = 14.sp, color = VectorCyan)
             }
             OutlinedButton(
                 onClick = { selectedBone?.let { viewModel.unbindBone(it.id) } },
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("bones_unbind_btn")
             ) {
                 Text("Unbind", fontSize = 14.sp, color = TextPrimary)
             }
         }
 
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = { viewModel.bindSelectedPointsToBone() },
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("bones_bind_selected_points_btn"),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+            ) {
+                Text("Bind Sel Pt", fontSize = 12.sp, color = ProGold, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = { viewModel.bindAllPointsToBone() },
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("bones_bind_all_points_btn"),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+            ) {
+                Text("Bind All Pts", fontSize = 12.sp, color = CameraEmerald, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = { viewModel.unbindPointsFromSelectedBone() },
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("bones_unbind_points_btn"),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+            ) {
+                Text("Unbind Pts", fontSize = 12.sp, color = TextPrimary, maxLines = 1)
+            }
+        }
+
+        val boundPointCounts = remember(state.scene.layers) {
+            val counts = mutableMapOf<String, Int>()
+            state.scene.layers.forEach { l ->
+                l.strokes.forEach { s ->
+                    s.points.forEach { pt ->
+                        pt.boundBoneId?.let { bid ->
+                            counts[bid] = (counts[bid] ?: 0) + 1
+                        }
+                    }
+                }
+            }
+            counts
+        }
+
         // Bone list
         state.scene.bones.forEach { bone ->
             val selected = bone.id == state.selectedBoneId
+            val ptCount = boundPointCounts[bone.id] ?: 0
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -683,7 +737,8 @@ private fun BonesTabContent(
                     )
                     Text(
                         text = "Angle ${bone.angleDeg.toInt()}° • Str ${String.format("%.1f", bone.strength)}" +
-                            (bone.boundLayerId?.let { " • Bound" } ?: ""),
+                            (bone.boundLayerId?.let { " • Bound" } ?: "") +
+                            (if (ptCount > 0) " • $ptCount pts" else ""),
                         fontSize = 12.sp,
                         color = TextSecondary
                     )

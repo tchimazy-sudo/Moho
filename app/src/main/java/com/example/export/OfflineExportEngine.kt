@@ -17,6 +17,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
+import com.example.engine.EvaluatedBone
 import com.example.engine.EvaluatedScene
 import com.example.engine.SceneEvaluator
 import com.example.model.BooleanOp
@@ -27,6 +28,7 @@ import com.example.model.SceneSerializer
 import com.example.model.ShapeKind
 import com.example.model.StudioLayer
 import com.example.model.StudioScene
+import com.example.model.VectorPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -480,13 +482,13 @@ object OfflineExportEngine {
 
             canvas.save()
             canvas.translate(dx, dy)
-            if (boundBone != null) {
+            if (boundBone != null && layer.type != LayerType.VECTOR) {
                 val deltaAngle = boundBone.worldAngleDeg - boundBone.bone.angleDeg
                 canvas.rotate(deltaAngle, boundBone.worldStartX, boundBone.worldStartY)
             }
 
             when (layer.type) {
-                LayerType.VECTOR -> drawVectorLayer(canvas, layer, alphaInt, paint, strokePaint)
+                LayerType.VECTOR -> drawVectorLayer(canvas, layer, eval.bones, boundBone, alphaInt, paint, strokePaint)
                 LayerType.SWITCH -> drawSwitchLayer(canvas, layer, eval.activeSwitches[layer.id] ?: layer.activeSwitchOption, alphaInt, paint, strokePaint)
                 LayerType.PARTICLE -> drawParticleLayer(canvas, eval.particlesByLayer[layer.id].orEmpty(), alphaInt, paint)
                 LayerType.IMAGE -> drawImageLayer(canvas, layer, imageBitmaps[layer.id], scene, alphaInt, paint)
@@ -551,48 +553,65 @@ object OfflineExportEngine {
     private fun drawVectorLayer(
         canvas: Canvas,
         layer: StudioLayer,
+        evaluatedBones: Map<String, EvaluatedBone>,
+        layerBoundBone: EvaluatedBone?,
         alphaInt: Int,
         paint: Paint,
         strokePaint: Paint
     ) {
+        val meshMap = if (layer.smartWarpEnabled) {
+            layer.meshOffsets.associateBy { it.row to it.col }
+        } else emptyMap()
+
+        fun resolvePt(pt: VectorPoint): Pair<Float, Float> {
+            val (rx, ry) = SceneEvaluator.resolveVectorPoint(pt, evaluatedBones, layerBoundBone)
+            if (meshMap.isEmpty()) return rx to ry
+            val col = ((rx - 460f) / (1000f / 8f)).toInt().coerceIn(0, 8)
+            val row = ((ry - 180f) / (720f / 8f)).toInt().coerceIn(0, 8)
+            val off = meshMap[row to col]
+            return (rx + (off?.dx ?: 0f)) to (ry + (off?.dy ?: 0f))
+        }
+
         layer.strokes.forEach { stroke ->
             if (stroke.points.isEmpty()) return@forEach
+            val resolved = stroke.points.map { resolvePt(it) }
             val path = Path()
             when (stroke.shapeKind) {
-                ShapeKind.RECT -> if (stroke.points.size >= 2) {
-                    val p0 = stroke.points.first()
-                    val p1 = stroke.points.last()
-                    path.addRect(minOf(p0.x, p1.x), minOf(p0.y, p1.y), maxOf(p0.x, p1.x), maxOf(p0.y, p1.y), Path.Direction.CW)
+                ShapeKind.RECT -> if (resolved.size >= 2) {
+                    val p0 = resolved.first()
+                    val p1 = resolved.last()
+                    path.addRect(minOf(p0.first, p1.first), minOf(p0.second, p1.second), maxOf(p0.first, p1.first), maxOf(p0.second, p1.second), Path.Direction.CW)
                 }
-                ShapeKind.ELLIPSE -> if (stroke.points.size >= 2) {
-                    val p0 = stroke.points.first()
-                    val p1 = stroke.points.last()
-                    path.addOval(RectF(minOf(p0.x, p1.x), minOf(p0.y, p1.y), maxOf(p0.x, p1.x), maxOf(p0.y, p1.y)), Path.Direction.CW)
+                ShapeKind.ELLIPSE -> if (resolved.size >= 2) {
+                    val p0 = resolved.first()
+                    val p1 = resolved.last()
+                    path.addOval(RectF(minOf(p0.first, p1.first), minOf(p0.second, p1.second), maxOf(p0.first, p1.first), maxOf(p0.second, p1.second)), Path.Direction.CW)
                 }
-                ShapeKind.STAR -> if (stroke.points.size >= 2) {
-                    val c = stroke.points.first()
-                    val edge = stroke.points.last()
-                    val r = kotlin.math.hypot((edge.x - c.x).toDouble(), (edge.y - c.y).toDouble()).toFloat().coerceAtLeast(24f)
+                ShapeKind.STAR -> if (resolved.size >= 2) {
+                    val c = resolved.first()
+                    val edge = resolved.last()
+                    val r = kotlin.math.hypot((edge.first - c.first).toDouble(), (edge.second - c.second).toDouble()).toFloat().coerceAtLeast(24f)
                     for (i in 0 until 10) {
                         val rad = if (i % 2 == 0) r else r * 0.45f
                         val ang = Math.toRadians(i * 36.0 - 90.0)
-                        val px = c.x + (cos(ang) * rad).toFloat()
-                        val py = c.y + (sin(ang) * rad).toFloat()
+                        val px = c.first + (cos(ang) * rad).toFloat()
+                        val py = c.second + (sin(ang) * rad).toFloat()
                         if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
                     }
                     path.close()
                 }
                 ShapeKind.TEXT -> {
+                    val p = resolved.first()
                     paint.color = stroke.strokeColorHex.toInt()
                     paint.alpha = alphaInt
                     paint.textSize = (stroke.strokeWidth * 8f).coerceIn(36f, 120f)
-                    canvas.drawText(stroke.textContent.ifBlank { "Toonzity" }, stroke.points.first().x, stroke.points.first().y, paint)
+                    canvas.drawText(stroke.textContent.ifBlank { "Toonzity" }, p.first, p.second, paint)
                     return@forEach
                 }
                 else -> {
-                    path.moveTo(stroke.points.first().x, stroke.points.first().y)
-                    for (i in 1 until stroke.points.size) {
-                        path.lineTo(stroke.points[i].x, stroke.points[i].y)
+                    path.moveTo(resolved.first().first, resolved.first().second)
+                    for (i in 1 until resolved.size) {
+                        path.lineTo(resolved[i].first, resolved[i].second)
                     }
                     if (stroke.closed) path.close()
                 }

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Colorize
 import androidx.compose.material.icons.filled.FormatColorFill
 import androidx.compose.material.icons.filled.Gesture
+import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Grain
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Hub
@@ -177,6 +178,7 @@ private fun iconForTool(tool: ToolType): ImageVector = when (tool) {
     ToolType.BONE_STRENGTH -> Icons.Default.Speed
     ToolType.PIN_BONE -> Icons.Default.PushPin
     ToolType.SMART_BONE -> Icons.Default.AutoFixHigh
+    ToolType.BIND_POINTS -> Icons.Default.GpsFixed
     ToolType.DRAW -> Icons.Default.Brush
     ToolType.ADD_POINT -> Icons.Default.AddCircleOutline
     ToolType.CURVATURE -> Icons.Default.Gesture

@@ -9,6 +9,7 @@ import com.example.model.Phoneme
 import com.example.model.StudioLayer
 import com.example.model.StudioScene
 import com.example.model.TrackKind
+import com.example.model.VectorPoint
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -350,5 +351,49 @@ object SceneEvaluator {
         val v1 = selector(prev)!!
         val v2 = selector(next)!!
         return v1 + (v2 - v1) * t
+    }
+
+    fun resolveVectorPoint(
+        pt: VectorPoint,
+        evaluatedBones: Map<String, EvaluatedBone>,
+        layerBoundBone: EvaluatedBone? = null
+    ): Pair<Float, Float> {
+        val boneId = pt.boundBoneId
+        if (boneId != null) {
+            val eb = evaluatedBones[boneId]
+            val lx = pt.bindLocalX
+            val ly = pt.bindLocalY
+            if (eb != null && lx != null && ly != null) {
+                val rad = Math.toRadians(eb.worldAngleDeg.toDouble())
+                val wx = eb.worldStartX + (lx * cos(rad) - ly * sin(rad)).toFloat()
+                val wy = eb.worldStartY + (lx * sin(rad) + ly * cos(rad)).toFloat()
+                return wx to wy
+            }
+        }
+        if (layerBoundBone != null) {
+            val deltaDeg = layerBoundBone.worldAngleDeg - layerBoundBone.bone.angleDeg
+            if (abs(deltaDeg) > 0.001f) {
+                val rad = Math.toRadians(deltaDeg.toDouble())
+                val px = pt.x - layerBoundBone.worldStartX
+                val py = pt.y - layerBoundBone.worldStartY
+                val rx = layerBoundBone.worldStartX + (px * cos(rad) - py * sin(rad)).toFloat()
+                val ry = layerBoundBone.worldStartY + (px * sin(rad) + py * cos(rad)).toFloat()
+                return rx to ry
+            }
+        }
+        return pt.x to pt.y
+    }
+
+    fun toBoneLocalCoords(
+        worldX: Float,
+        worldY: Float,
+        eb: EvaluatedBone
+    ): Pair<Float, Float> {
+        val dx = worldX - eb.worldStartX
+        val dy = worldY - eb.worldStartY
+        val rad = Math.toRadians(-eb.worldAngleDeg.toDouble())
+        val localX = (dx * cos(rad) - dy * sin(rad)).toFloat()
+        val localY = (dx * sin(rad) + dy * cos(rad)).toFloat()
+        return localX to localY
     }
 }

@@ -8,6 +8,7 @@ enum class ToolType(val label: String, val group: String) {
     BONE_STRENGTH("Strength", "Rigging"),
     PIN_BONE("Pin Bone", "Rigging"),
     SMART_BONE("Smart Bone", "Rigging"),
+    BIND_POINTS("Bind Pts", "Rigging"),
     DRAW("Draw", "Vector"),
     ADD_POINT("Add Pt", "Vector"),
     CURVATURE("Curve", "Vector"),
@@ -118,7 +119,10 @@ enum class OfflineSfx(val label: String, val durationMs: Int) {
 data class VectorPoint(
     val x: Float,
     val y: Float,
-    val curvature: Float = 0.5f
+    val curvature: Float = 0.5f,
+    val boundBoneId: String? = null,
+    val bindLocalX: Float? = null,
+    val bindLocalY: Float? = null
 )
 
 data class VectorStroke(

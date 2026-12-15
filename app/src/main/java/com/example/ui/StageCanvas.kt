@@ -100,6 +100,7 @@ import com.example.ui.theme.StudioPanelElevated
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VectorCyan
+import com.example.viewmodel.BindPointsMode
 import com.example.viewmodel.SelectTargetMode
 import com.example.viewmodel.StudioUiState
 import com.example.viewmodel.StudioViewModel
@@ -393,6 +394,23 @@ fun StageCanvas(
                                     }
                                 }
                             }
+                            ToolType.BIND_POINTS -> {
+                                val hitPt = if (downState.bindPointsMode == BindPointsMode.BIND) {
+                                    viewModel.bindNearestPointToBone(currentStagePt.x, currentStagePt.y, maxDist = 56f)
+                                } else {
+                                    viewModel.unbindNearestPoint(currentStagePt.x, currentStagePt.y, maxDist = 56f)
+                                }
+                                if (!hitPt) {
+                                    val hitBone = findNearestBone(downEval, currentStagePt, maxDist = 85f)
+                                    if (hitBone != null) {
+                                        viewModel.selectBone(hitBone.bone.id)
+                                    } else {
+                                        marqueeStart = currentStagePt
+                                        marqueeEnd = currentStagePt
+                                        selectDragKind = SelectDragKind.MARQUEE
+                                    }
+                                }
+                            }
                             ToolType.REPARENT_BONE, ToolType.BONE_STRENGTH, ToolType.SMART_BONE -> {
                                 val hitBone = findNearestBone(downEval, currentStagePt, maxDist = 110f)
                                 if (tool == ToolType.REPARENT_BONE && hitBone != null && downState.selectedBoneId != null) {
@@ -599,6 +617,11 @@ fun StageCanvas(
                                             creatingBoneEnd = currentStagePt
                                         }
                                     }
+                                    ToolType.BIND_POINTS -> {
+                                        if (marqueeStart != null) {
+                                            marqueeEnd = currentStagePt
+                                        }
+                                    }
                                     ToolType.SMART_BONE, ToolType.BONE_STRENGTH -> {
                                         val bId = draggingBoneId
                                         if (bId != null) {
@@ -699,14 +722,37 @@ fun StageCanvas(
                                 val s = marqueeStart!!
                                 val e = marqueeEnd!!
                                 if (hypot(e.x - s.x, e.y - s.y) > 20f) {
-                                    viewModel.selectStrokesInMarquee(
-                                        minOf(s.x, e.x),
-                                        minOf(s.y, e.y),
-                                        maxOf(s.x, e.x),
-                                        maxOf(s.y, e.y)
-                                    )
+                                    if (upState.selectMode == SelectTargetMode.POINT) {
+                                        viewModel.selectPointsInMarquee(
+                                            minOf(s.x, e.x),
+                                            minOf(s.y, e.y),
+                                            maxOf(s.x, e.x),
+                                            maxOf(s.y, e.y)
+                                        )
+                                    } else {
+                                        viewModel.selectStrokesInMarquee(
+                                            minOf(s.x, e.x),
+                                            minOf(s.y, e.y),
+                                            maxOf(s.x, e.x),
+                                            maxOf(s.y, e.y)
+                                        )
+                                    }
                                 } else {
                                     viewModel.clearSelection()
+                                }
+                            } else if (tool == ToolType.BIND_POINTS && marqueeStart != null && marqueeEnd != null) {
+                                val s = marqueeStart!!
+                                val e = marqueeEnd!!
+                                if (hypot(e.x - s.x, e.y - s.y) > 20f) {
+                                    val minX = minOf(s.x, e.x)
+                                    val minY = minOf(s.y, e.y)
+                                    val maxX = maxOf(s.x, e.x)
+                                    val maxY = maxOf(s.y, e.y)
+                                    if (upState.bindPointsMode == BindPointsMode.BIND) {
+                                        viewModel.bindPointsInMarqueeToBone(minX, minY, maxX, maxY)
+                                    } else {
+                                        viewModel.unbindPointsInMarquee(minX, minY, maxX, maxY)
+                                    }
                                 }
                             } else if (tool == ToolType.ZOOM && !didDragZoom) {
                                 viewModel.zoomBy(1.25f)
@@ -807,7 +853,9 @@ fun StageCanvas(
                 val showPointsForTool = state.activeTool == ToolType.TRANSFORM_POINTS ||
                     state.activeTool == ToolType.CURVATURE ||
                     state.activeTool == ToolType.ADD_POINT ||
-                    state.activeTool == ToolType.SELECT
+                    state.activeTool == ToolType.SELECT ||
+                    state.activeTool == ToolType.BIND_POINTS ||
+                    state.activeTool == ToolType.BONE
 
                 val sortedLayers = scene.layers.sortedBy { it.zDepth }
                 sortedLayers.forEach { layer ->
@@ -818,7 +866,7 @@ fun StageCanvas(
 
                     withTransform({
                         translate(dx, dy)
-                        if (boundBone != null) {
+                        if (boundBone != null && layer.type != LayerType.VECTOR) {
                             val deltaAngle = boundBone.worldAngleDeg - boundBone.bone.angleDeg
                             rotate(deltaAngle, pivot = Offset(boundBone.worldStartX, boundBone.worldStartY))
                         }
@@ -832,6 +880,10 @@ fun StageCanvas(
                                 selectedStrokeId = if (layer.id == state.selectedLayerId) state.selectedStrokeId else null,
                                 selectedStrokeIds = state.selectedStrokeIds,
                                 selectedPointIndex = if (layer.id == state.selectedLayerId) state.selectedPointIndex else null,
+                                selectedPoints = state.selectedPoints,
+                                selectedBoneId = state.selectedBoneId,
+                                evaluatedBones = evaluated.bones,
+                                layerBoundBone = boundBone,
                                 textMeasurer = textMeasurer
                             )
                             LayerType.IMAGE -> drawComposeImageLayer(layer, decodedImages[layer.id], scene, alpha)
@@ -1491,6 +1543,10 @@ private fun DrawScope.drawComposeVectorLayer(
     selectedStrokeId: String?,
     selectedStrokeIds: Set<String>,
     selectedPointIndex: Int?,
+    selectedPoints: Set<Pair<String, Int>>,
+    selectedBoneId: String?,
+    evaluatedBones: Map<String, EvaluatedBone>,
+    layerBoundBone: EvaluatedBone?,
     textMeasurer: TextMeasurer
 ) {
     val meshMap = if (layer.smartWarpEnabled) {
@@ -1498,11 +1554,12 @@ private fun DrawScope.drawComposeVectorLayer(
     } else emptyMap()
 
     fun warpPt(pt: VectorPoint): Offset {
-        if (meshMap.isEmpty()) return Offset(pt.x, pt.y)
-        val col = ((pt.x - 460f) / (1000f / 8f)).toInt().coerceIn(0, 8)
-        val row = ((pt.y - 180f) / (720f / 8f)).toInt().coerceIn(0, 8)
+        val (rx, ry) = SceneEvaluator.resolveVectorPoint(pt, evaluatedBones, layerBoundBone)
+        if (meshMap.isEmpty()) return Offset(rx, ry)
+        val col = ((rx - 460f) / (1000f / 8f)).toInt().coerceIn(0, 8)
+        val row = ((ry - 180f) / (720f / 8f)).toInt().coerceIn(0, 8)
         val off = meshMap[row to col]
-        return Offset(pt.x + (off?.dx ?: 0f), pt.y + (off?.dy ?: 0f))
+        return Offset(rx + (off?.dx ?: 0f), ry + (off?.dy ?: 0f))
     }
 
     layer.strokes.forEach { stroke ->
@@ -1527,14 +1584,25 @@ private fun DrawScope.drawComposeVectorLayer(
         }
 
         if (stroke.points.size == 1) {
-            val p = warpPt(stroke.points.first())
+            val pt = stroke.points.first()
+            val p = warpPt(pt)
+            val isBoundToSel = pt.boundBoneId != null && pt.boundBoneId == selectedBoneId
             drawCircle(
                 color = Color(stroke.strokeColorHex).copy(alpha = alpha),
                 radius = maxOf(stroke.strokeWidth * 0.65f, 7f),
                 center = p
             )
-            if (showControlPoints || isStrokeSelected) {
-                drawCircle(if (isStrokeSelected) ProGoldBright else VectorCyan, radius = 12f, center = p)
+            if (showControlPoints || isStrokeSelected || pt.boundBoneId != null) {
+                if (pt.boundBoneId != null) {
+                    drawCircle(
+                        color = if (isBoundToSel) BoneRuby else BoneRuby.copy(alpha = 0.65f),
+                        radius = if (isBoundToSel) 18f else 15f,
+                        center = p,
+                        style = Stroke(width = 3.5f)
+                    )
+                }
+                val isPtSel = selectAll || (stroke.id to 0) in selectedPoints || (stroke.id == selectedStrokeId && selectedPointIndex == 0)
+                drawCircle(if (isPtSel) ProGoldBright else if (isStrokeSelected) ProGold else VectorCyan, radius = 12f, center = p)
                 drawCircle(Color.White, radius = 5f, center = p)
             }
             return@forEach
@@ -1614,16 +1682,27 @@ private fun DrawScope.drawComposeVectorLayer(
             )
         )
 
-        if (showControlPoints || isStrokeSelected) {
+        if (showControlPoints || isStrokeSelected || stroke.points.any { it.boundBoneId != null }) {
             stroke.points.forEachIndexed { idx, pt ->
                 val wp = warpPt(pt)
-                val isPtSelected = !selectAll && stroke.id == selectedStrokeId && selectedPointIndex == idx
+                val isPtSelected = selectAll ||
+                    (stroke.id to idx) in selectedPoints ||
+                    (stroke.id == selectedStrokeId && selectedPointIndex == idx)
+                val isBoundToSel = pt.boundBoneId != null && pt.boundBoneId == selectedBoneId
+                if (pt.boundBoneId != null) {
+                    drawCircle(
+                        color = if (isBoundToSel) BoneRuby else BoneRuby.copy(alpha = 0.65f),
+                        radius = if (isBoundToSel) 17f else 13f,
+                        center = wp,
+                        style = Stroke(width = 3.5f)
+                    )
+                }
                 drawCircle(
                     color = if (isPtSelected) ProGoldBright else if (isStrokeSelected) ProGold else VectorCyan,
-                    radius = if (isPtSelected) 14f else 9f,
+                    radius = if (isPtSelected) 13f else 9f,
                     center = wp
                 )
-                drawCircle(Color.White, radius = if (isPtSelected) 6f else 4f, center = wp)
+                drawCircle(Color.White, radius = if (isPtSelected) 5.5f else 4f, center = wp)
             }
         }
     }
