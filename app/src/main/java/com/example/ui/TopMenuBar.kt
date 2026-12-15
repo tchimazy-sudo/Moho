@@ -437,11 +437,13 @@ private fun ToolOptionsBar(
 
         when (state.activeTool) {
             ToolType.SELECT -> {
+                val isMultiPtActive = state.selectMode == SelectTargetMode.MULTI_POINT || state.multiPointSelect
                 SelectTargetMode.entries.forEach { mode ->
                     val isSelected = when (mode) {
                         SelectTargetMode.ALL -> state.selectAllActive
                         SelectTargetMode.REF_PIC -> state.referenceSelected
-                        else -> !state.selectAllActive && state.selectMode == mode
+                        SelectTargetMode.MULTI_POINT -> !state.selectAllActive && isMultiPtActive
+                        else -> !state.selectAllActive && !isMultiPtActive && state.selectMode == mode
                     }
                     FilterChip(
                         selected = isSelected,
@@ -457,28 +459,32 @@ private fun ToolOptionsBar(
                             .heightIn(min = 48.dp)
                             .testTag("select_mode_${mode.name.lowercase()}"),
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = ProGold.copy(alpha = 0.22f),
-                            selectedLabelColor = ProGoldBright
+                            selectedContainerColor = if (mode == SelectTargetMode.MULTI_POINT) VectorCyan.copy(alpha = 0.24f) else ProGold.copy(alpha = 0.22f),
+                            selectedLabelColor = if (mode == SelectTargetMode.MULTI_POINT) VectorCyan else ProGoldBright
                         )
                     )
                 }
-                FilterChip(
-                    selected = state.multiPointSelect,
-                    onClick = { viewModel.toggleMultiPointSelect() },
-                    label = { Text("Multi-Pt", fontSize = 14.sp) },
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("select_multi_pt_toggle"),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = VectorCyan.copy(alpha = 0.22f),
-                        selectedLabelColor = VectorCyan
+                val ptBadgeCount = if (state.selectedPoints.isNotEmpty()) state.selectedPoints.size else if (state.selectedPointIndex != null) 1 else 0
+                if (isMultiPtActive) {
+                    FilterChip(
+                        selected = false,
+                        onClick = { viewModel.selectAllPointsForBinding() },
+                        label = { Text("Sel All Pts", fontSize = 14.sp) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("select_all_points_button")
                     )
-                )
+                }
                 if (state.selectAllActive || state.selectedStrokeIds.isNotEmpty() || state.selectedPoints.isNotEmpty() || state.selectedBoneId != null || state.referenceSelected) {
                     FilterChip(
                         selected = false,
                         onClick = { viewModel.clearSelection() },
-                        label = { Text("Clear", fontSize = 14.sp) },
+                        label = {
+                            Text(
+                                text = if (ptBadgeCount > 0) "Clear ($ptBadgeCount pts)" else "Clear",
+                                fontSize = 14.sp
+                            )
+                        },
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("select_clear_button")
@@ -489,8 +495,22 @@ private fun ToolOptionsBar(
                     state.selectedPointIndex != null ||
                     state.selectedStrokeIds.isNotEmpty()
                 if (hasVectorSel && state.scene.bones.isNotEmpty()) {
+                    val activeBoneId = state.selectedBoneId ?: state.scene.bones.first().id
                     val targetBoneName = selectedBone?.name ?: state.scene.bones.first().name
-                    val ptBadgeCount = if (state.selectedPoints.isNotEmpty()) state.selectedPoints.size else if (state.selectedPointIndex != null) 1 else 0
+                    state.scene.bones.take(6).forEach { bone ->
+                        FilterChip(
+                            selected = bone.id == activeBoneId,
+                            onClick = { viewModel.selectBone(bone.id, preservePointSelection = true) },
+                            label = { Text(bone.name, fontSize = 13.sp) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("topbar_select_pick_bone_${bone.id}"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = BoneRuby.copy(alpha = 0.24f),
+                                selectedLabelColor = TextPrimary
+                            )
+                        )
+                    }
                     FilterChip(
                         selected = false,
                         onClick = { viewModel.bindSelectedPointsToBone() },

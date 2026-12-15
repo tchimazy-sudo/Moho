@@ -68,6 +68,7 @@ enum class SelectTargetMode(val label: String) {
     AUTO("Auto"),
     SHAPE("Shape"),
     POINT("Nearest Pt"),
+    MULTI_POINT("Multi-Pt"),
     ALL("Select All"),
     REF_PIC("Ref Pic")
 }
@@ -419,9 +420,20 @@ class StudioViewModel(
     fun toggleMultiPointSelect() {
         _uiState.update {
             val next = !it.multiPointSelect
+            val seededPts = if (next) {
+                buildSet {
+                    addAll(it.selectedPoints)
+                    if (it.selectedStrokeId != null && it.selectedPointIndex != null) {
+                        add(it.selectedStrokeId to it.selectedPointIndex)
+                    }
+                }
+            } else it.selectedPoints
             it.copy(
                 multiPointSelect = next,
-                statusMessage = if (next) "Multi-Point Select ON — tap points to build selection" else "Multi-Point Select OFF"
+                selectMode = if (next) SelectTargetMode.MULTI_POINT else if (it.selectMode == SelectTargetMode.MULTI_POINT) SelectTargetMode.POINT else it.selectMode,
+                selectedPoints = seededPts,
+                selectAllActive = false,
+                statusMessage = if (next) "Multi-Point Select ON — tap points to toggle or drag box" else "Multi-Point Select OFF"
             )
         }
     }
@@ -511,18 +523,29 @@ class StudioViewModel(
         }
         _uiState.update { st ->
             val refAvail = st.referenceImageUri != null && st.showReferenceImage
+            val isMultiPt = mode == SelectTargetMode.MULTI_POINT
+            val seededPts = if (isMultiPt) {
+                buildSet {
+                    addAll(st.selectedPoints)
+                    if (st.selectedStrokeId != null && st.selectedPointIndex != null) {
+                        add(st.selectedStrokeId to st.selectedPointIndex)
+                    }
+                }
+            } else st.selectedPoints
             st.copy(
                 selectMode = mode,
+                multiPointSelect = isMultiPt,
                 selectAllActive = false,
                 referenceSelected = if (mode == SelectTargetMode.REF_PIC) refAvail else false,
                 selectedBoneId = if (mode == SelectTargetMode.REF_PIC) null else st.selectedBoneId,
                 selectedStrokeId = if (mode == SelectTargetMode.REF_PIC) null else st.selectedStrokeId,
                 selectedStrokeIds = if (mode == SelectTargetMode.REF_PIC) emptySet() else st.selectedStrokeIds,
                 selectedPointIndex = if (mode == SelectTargetMode.REF_PIC) null else st.selectedPointIndex,
-                selectedPoints = if (mode == SelectTargetMode.REF_PIC) emptySet() else st.selectedPoints,
+                selectedPoints = if (mode == SelectTargetMode.REF_PIC) emptySet() else seededPts,
                 statusMessage = when (mode) {
                     SelectTargetMode.SHAPE -> "Select Shape mode — tap & drag any shape"
-                    SelectTargetMode.POINT -> "Nearest Point mode — tap point or drag box to select points"
+                    SelectTargetMode.POINT -> "Nearest Point mode — tap point or drag box"
+                    SelectTargetMode.MULTI_POINT -> "Multi-Pt mode — tap points to add/remove, drag box to add, or drag selected points"
                     SelectTargetMode.REF_PIC -> if (refAvail) "Reference Picture selected — drag, scale, rotate" else "Load a Ref Pic first"
                     else -> null
                 }
@@ -950,7 +973,7 @@ class StudioViewModel(
         return pt.copy(x = pt.x + dx, y = pt.y + dy)
     }
 
-    fun selectNearestPoint(stageX: Float, stageY: Float, maxDist: Float = 220f): Boolean {
+    fun findNearestPointAt(stageX: Float, stageY: Float, maxDist: Float = 64f): Triple<String, String, Int>? {
         val st = _uiState.value
         val eval = currentEvaluatedScene(st)
         val candidateLayers = candidateVectorLayers(st)
@@ -973,32 +996,85 @@ class StudioViewModel(
                 }
             }
         }
+        val lid = bestLayerId ?: return null
+        val sid = bestStrokeId ?: return null
+        val pidx = bestPointIndex ?: return null
+        return Triple(lid, sid, pidx)
+    }
 
-        return if (bestLayerId != null && bestStrokeId != null && bestPointIndex != null) {
-            val key = bestStrokeId!! to bestPointIndex!!
-            _uiState.update {
-                val nextPts = if (it.multiPointSelect) {
-                    buildSet {
-                        addAll(it.selectedPoints)
-                        if (it.selectedStrokeId != null && it.selectedPointIndex != null) {
-                            add(it.selectedStrokeId to it.selectedPointIndex)
-                        }
-                        add(key)
-                    }
-                } else setOf(key)
-                val nextStrokeIds = nextPts.map { p -> p.first }.toSet()
-                it.copy(
-                    selectedLayerId = bestLayerId,
-                    selectedStrokeId = bestStrokeId,
-                    selectedStrokeIds = nextStrokeIds,
-                    selectedPointIndex = if (nextPts.size == 1) bestPointIndex else null,
-                    selectedPoints = nextPts,
-                    selectAllActive = false,
-                    referenceSelected = false
-                )
+    fun selectPointAdditive(layerId: String, strokeId: String, pointIndex: Int) {
+        val key = strokeId to pointIndex
+        _uiState.update { st ->
+            val nextPts = buildSet {
+                addAll(st.selectedPoints)
+                if (st.selectedStrokeId != null && st.selectedPointIndex != null) {
+                    add(st.selectedStrokeId to st.selectedPointIndex)
+                }
+                add(key)
             }
-            true
-        } else false
+            val nextStrokeIds = nextPts.map { it.first }.toSet()
+            st.copy(
+                selectedLayerId = layerId,
+                selectedPoints = nextPts,
+                selectedStrokeIds = nextStrokeIds,
+                selectedStrokeId = strokeId,
+                selectedPointIndex = if (nextPts.size == 1) pointIndex else null,
+                selectAllActive = false,
+                referenceSelected = false,
+                statusMessage = "${nextPts.size} point(s) selected"
+            )
+        }
+    }
+
+    fun deselectPoint(strokeId: String, pointIndex: Int) {
+        val key = strokeId to pointIndex
+        _uiState.update { st ->
+            val currentPts = buildSet {
+                addAll(st.selectedPoints)
+                if (st.selectedStrokeId != null && st.selectedPointIndex != null) {
+                    add(st.selectedStrokeId to st.selectedPointIndex)
+                }
+            }
+            val nextPts = currentPts - key
+            val nextStrokeIds = nextPts.map { it.first }.toSet()
+            st.copy(
+                selectedPoints = nextPts,
+                selectedStrokeIds = nextStrokeIds,
+                selectedStrokeId = nextPts.firstOrNull()?.first,
+                selectedPointIndex = if (nextPts.size == 1) nextPts.first().second else null,
+                selectAllActive = false,
+                referenceSelected = false,
+                statusMessage = if (nextPts.isEmpty()) "No points selected" else "${nextPts.size} point(s) selected"
+            )
+        }
+    }
+
+    fun selectNearestPoint(stageX: Float, stageY: Float, maxDist: Float = 220f): Boolean {
+        val hit = findNearestPointAt(stageX, stageY, maxDist) ?: return false
+        val (bestLayerId, bestStrokeId, bestPointIndex) = hit
+        val key = bestStrokeId to bestPointIndex
+        _uiState.update {
+            val nextPts = if (it.multiPointSelect || it.selectMode == SelectTargetMode.MULTI_POINT) {
+                buildSet {
+                    addAll(it.selectedPoints)
+                    if (it.selectedStrokeId != null && it.selectedPointIndex != null) {
+                        add(it.selectedStrokeId to it.selectedPointIndex)
+                    }
+                    add(key)
+                }
+            } else setOf(key)
+            val nextStrokeIds = nextPts.map { p -> p.first }.toSet()
+            it.copy(
+                selectedLayerId = bestLayerId,
+                selectedStrokeId = bestStrokeId,
+                selectedStrokeIds = nextStrokeIds,
+                selectedPointIndex = if (nextPts.size == 1) bestPointIndex else null,
+                selectedPoints = nextPts,
+                selectAllActive = false,
+                referenceSelected = false
+            )
+        }
+        return true
     }
 
     fun selectStrokeOrPoint(
@@ -1011,13 +1087,13 @@ class StudioViewModel(
         val candidateLayers = candidateVectorLayers(st)
 
         // If user already has multi-point selection and taps near one of them, keep it for dragging
-        if (st.selectedPoints.size > 1 && mode == SelectTargetMode.POINT) {
+        if (st.selectedPoints.size > 1 && mode != SelectTargetMode.SHAPE) {
             val tappedSelectedPt = candidateLayers.any { layer ->
                 layer.strokes.any { s ->
                     s.points.withIndex().any { (idx, pt) ->
                         (s.id to idx) in st.selectedPoints && run {
                             val (px, py) = resolvedPointStageCoords(pt, layer, eval)
-                            hypot(px - stageX, py - stageY) < 60f
+                            hypot(px - stageX, py - stageY) < 64f
                         }
                     }
                 }
@@ -1026,15 +1102,15 @@ class StudioViewModel(
         }
 
         // If user already has multi-selection and taps inside one of the selected strokes, keep group selection for dragging
-        if (st.selectedStrokeIds.size > 1 && mode != SelectTargetMode.POINT) {
+        if (st.selectedStrokeIds.size > 1 && mode != SelectTargetMode.POINT && mode != SelectTargetMode.MULTI_POINT) {
             val tappedInGroup = candidateLayers.any { layer ->
                 layer.strokes.any { s -> s.id in st.selectedStrokeIds && distanceToStroke(s, layer, eval, stageX, stageY) < 65f }
             }
             if (tappedInGroup) return true
         }
 
-        if (mode == SelectTargetMode.POINT) {
-            return selectNearestPoint(stageX, stageY, maxDist = 260f)
+        if (mode == SelectTargetMode.POINT || mode == SelectTargetMode.MULTI_POINT) {
+            return selectNearestPoint(stageX, stageY, maxDist = if (mode == SelectTargetMode.MULTI_POINT) 64f else 90f)
         }
 
         // 1. Check exact nearest vector control point (skip if explicitly in SHAPE mode)
@@ -1083,12 +1159,11 @@ class StudioViewModel(
         return false
     }
 
-    fun selectPointsInMarquee(minX: Float, minY: Float, maxX: Float, maxY: Float) {
+    fun selectPointsInMarquee(minX: Float, minY: Float, maxX: Float, maxY: Float, additive: Boolean = false) {
         val st = _uiState.value
         val eval = currentEvaluatedScene(st)
         val candidateLayers = candidateVectorLayers(st)
         val hitPoints = mutableSetOf<Pair<String, Int>>()
-        val hitStrokes = mutableSetOf<String>()
         var firstHitLayerId: String? = null
 
         candidateLayers.forEach { layer ->
@@ -1097,7 +1172,6 @@ class StudioViewModel(
                     val (px, py) = resolvedPointStageCoords(pt, layer, eval)
                     if (px in minX..maxX && py in minY..maxY) {
                         hitPoints.add(stroke.id to idx)
-                        hitStrokes.add(stroke.id)
                         if (firstHitLayerId == null) firstHitLayerId = layer.id
                     }
                 }
@@ -1105,15 +1179,27 @@ class StudioViewModel(
         }
 
         _uiState.update {
+            val nextPts = if (additive) {
+                buildSet {
+                    addAll(it.selectedPoints)
+                    if (it.selectedStrokeId != null && it.selectedPointIndex != null) {
+                        add(it.selectedStrokeId to it.selectedPointIndex)
+                    }
+                    addAll(hitPoints)
+                }
+            } else {
+                hitPoints
+            }
+            val nextStrokes = nextPts.map { p -> p.first }.toSet()
             it.copy(
                 selectedLayerId = firstHitLayerId ?: it.selectedLayerId,
-                selectedStrokeIds = hitStrokes,
-                selectedStrokeId = hitPoints.firstOrNull()?.first,
-                selectedPointIndex = if (hitPoints.size == 1) hitPoints.first().second else null,
-                selectedPoints = hitPoints,
+                selectedStrokeIds = nextStrokes,
+                selectedStrokeId = nextPts.firstOrNull()?.first,
+                selectedPointIndex = if (nextPts.size == 1) nextPts.first().second else null,
+                selectedPoints = nextPts,
                 selectAllActive = false,
                 referenceSelected = false,
-                statusMessage = if (hitPoints.isNotEmpty()) "Selected ${hitPoints.size} point(s)" else "No points in box"
+                statusMessage = if (nextPts.isNotEmpty()) "${nextPts.size} point(s) selected" else "No points in box"
             )
         }
     }
@@ -1168,7 +1254,7 @@ class StudioViewModel(
             return
         }
         val eval = currentEvaluatedScene(st)
-        if (st.selectedPoints.size > 1) {
+        if (st.selectedPoints.isNotEmpty()) {
             updateSceneLive { sc ->
                 sc.copy(layers = sc.layers.map { l ->
                     if (l.locked || l.type != LayerType.VECTOR) l

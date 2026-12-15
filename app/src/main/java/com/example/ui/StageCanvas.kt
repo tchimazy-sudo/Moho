@@ -245,9 +245,14 @@ fun StageCanvas(
                         var isMultiTouch = false
                         var selectDragKind = SelectDragKind.NONE
                         var didDragZoom = false
+                        var tappedMultiPointKey: Pair<String, Int>? = null
+                        var wasMultiPointAlreadySelected = false
+                        var didMoveBeyondTap = false
+                        var undoSnapshotTaken = false
 
                         val firstDown = awaitFirstDown(requireUnconsumed = false)
                         var currentStagePt = toStage(firstDown.position)
+                        val downStartStagePt = currentStagePt
                         var prevScreenPt = firstDown.position
 
                         val downState = latestState
@@ -310,8 +315,10 @@ fun StageCanvas(
                                     hitTestImageLayer(currentStagePt, selImgLayer, downImages[selImgLayer.id], downState.scene, dx, dy)
                                 } else SelectDragKind.NONE
 
-                                if (downState.selectAllActive) {
+                                val isMultiPtActive = downState.selectMode == SelectTargetMode.MULTI_POINT || downState.multiPointSelect
+                                if (downState.selectAllActive && !isMultiPtActive) {
                                     viewModel.beginGestureSnapshot()
+                                    undoSnapshotTaken = true
                                     selectDragKind = SelectDragKind.ALL_VECTORS
                                 } else if ((downState.referenceSelected || downState.selectMode == SelectTargetMode.REF_PIC) &&
                                     downRefBmp != null && downState.showReferenceImage && refHit != SelectDragKind.NONE
@@ -325,11 +332,37 @@ fun StageCanvas(
                                     selectDragKind = SelectDragKind.REF_MOVE
                                 } else if (selImgLayer != null && (selImgHit == SelectDragKind.IMAGE_SCALE || selImgHit == SelectDragKind.IMAGE_ROTATE)) {
                                     viewModel.beginGestureSnapshot()
+                                    undoSnapshotTaken = true
                                     draggingImageLayerId = selImgLayer.id
                                     selectDragKind = selImgHit
+                                } else if (isMultiPtActive) {
+                                    val hit = viewModel.findNearestPointAt(currentStagePt.x, currentStagePt.y, maxDist = 64f)
+                                    if (hit != null) {
+                                        val key = hit.second to hit.third
+                                        tappedMultiPointKey = key
+                                        wasMultiPointAlreadySelected = key in downState.selectedPoints ||
+                                            (downState.selectedStrokeId == hit.second && downState.selectedPointIndex == hit.third)
+                                        if (!wasMultiPointAlreadySelected) {
+                                            viewModel.selectPointAdditive(hit.first, hit.second, hit.third)
+                                        }
+                                        selectDragKind = SelectDragKind.VECTOR_MOVE
+                                    } else {
+                                        marqueeStart = currentStagePt
+                                        marqueeEnd = currentStagePt
+                                        selectDragKind = SelectDragKind.MARQUEE
+                                    }
                                 } else if (downState.selectMode == SelectTargetMode.POINT) {
-                                    if (viewModel.selectNearestPoint(currentStagePt.x, currentStagePt.y, maxDist = 260f)) {
+                                    val hitSel = if (downState.selectedPoints.size > 1) {
+                                        viewModel.findNearestPointAt(currentStagePt.x, currentStagePt.y, maxDist = 64f)
+                                            ?.takeIf { (it.second to it.third) in downState.selectedPoints }
+                                    } else null
+                                    if (hitSel != null) {
                                         viewModel.beginGestureSnapshot()
+                                        undoSnapshotTaken = true
+                                        selectDragKind = SelectDragKind.VECTOR_MOVE
+                                    } else if (viewModel.selectNearestPoint(currentStagePt.x, currentStagePt.y, maxDist = 85f)) {
+                                        viewModel.beginGestureSnapshot()
+                                        undoSnapshotTaken = true
                                         selectDragKind = SelectDragKind.VECTOR_MOVE
                                     } else {
                                         marqueeStart = currentStagePt
@@ -339,11 +372,13 @@ fun StageCanvas(
                                 } else if (downState.selectMode == SelectTargetMode.SHAPE) {
                                     if (viewModel.selectStrokeOrPoint(currentStagePt.x, currentStagePt.y, SelectTargetMode.SHAPE)) {
                                         viewModel.beginGestureSnapshot()
+                                        undoSnapshotTaken = true
                                         selectDragKind = SelectDragKind.VECTOR_MOVE
                                     } else {
                                         val hitImg = findTopmostImageLayerHit(currentStagePt, downState.scene, downEval, downImages)
                                         if (hitImg != null) {
                                             viewModel.beginGestureSnapshot()
+                                            undoSnapshotTaken = true
                                             viewModel.selectLayer(hitImg.first.id)
                                             draggingImageLayerId = hitImg.first.id
                                             selectDragKind = hitImg.second
@@ -355,35 +390,45 @@ fun StageCanvas(
                                     }
                                 } else {
                                     // AUTO mode:
-                                    // 1. Multi-selection drag
+                                    // 1. Multi-point or multi-stroke selection drag
                                     // 2. Exact nearest vector point (< 52f)
                                     // 3. Nearest bone (< 75f)
                                     // 4. Vector shape / stroke / wider point
                                     // 5. Image layer (selected or topmost visible unlocked)
                                     // 6. Reference picture
                                     // 7. Marquee box selection
-                                    val multiMove = downState.selectedStrokeIds.size > 1 &&
+                                    val multiPointHit = if (downState.selectedPoints.size > 1) {
+                                        viewModel.findNearestPointAt(currentStagePt.x, currentStagePt.y, maxDist = 64f)
+                                            ?.takeIf { (it.second to it.third) in downState.selectedPoints }
+                                    } else null
+                                    val multiMove = downState.selectedPoints.isEmpty() &&
+                                        downState.selectedStrokeIds.size > 1 &&
                                         viewModel.selectStrokeOrPoint(currentStagePt.x, currentStagePt.y, SelectTargetMode.SHAPE)
-                                    if (multiMove) {
+                                    if (multiPointHit != null || multiMove) {
                                         viewModel.beginGestureSnapshot()
+                                        undoSnapshotTaken = true
                                         selectDragKind = SelectDragKind.VECTOR_MOVE
                                     } else if (viewModel.selectNearestPoint(currentStagePt.x, currentStagePt.y, maxDist = 52f)) {
                                         viewModel.beginGestureSnapshot()
+                                        undoSnapshotTaken = true
                                         selectDragKind = SelectDragKind.VECTOR_MOVE
                                     } else {
                                         val hitBone = findNearestBone(downEval, currentStagePt, maxDist = 75f)
                                         if (hitBone != null) {
                                             viewModel.beginGestureSnapshot()
+                                            undoSnapshotTaken = true
                                             draggingBoneId = hitBone.bone.id
                                             viewModel.selectBone(hitBone.bone.id, preservePointSelection = downState.multiPointSelect)
                                             selectDragKind = SelectDragKind.BONE
                                         } else if (viewModel.selectStrokeOrPoint(currentStagePt.x, currentStagePt.y, SelectTargetMode.AUTO)) {
                                             viewModel.beginGestureSnapshot()
+                                            undoSnapshotTaken = true
                                             selectDragKind = SelectDragKind.VECTOR_MOVE
                                         } else {
                                             val hitImg = findTopmostImageLayerHit(currentStagePt, downState.scene, downEval, downImages)
                                             if (hitImg != null) {
                                                 viewModel.beginGestureSnapshot()
+                                                undoSnapshotTaken = true
                                                 viewModel.selectLayer(hitImg.first.id)
                                                 draggingImageLayerId = hitImg.first.id
                                                 selectDragKind = hitImg.second
@@ -477,6 +522,10 @@ fun StageCanvas(
                             if (pressed.size >= 2) {
                                 isMultiTouch = true
                                 selectDragKind = SelectDragKind.NONE
+                                tappedMultiPointKey = null
+                                wasMultiPointAlreadySelected = false
+                                didMoveBeyondTap = false
+                                undoSnapshotTaken = false
                                 marqueeStart = null
                                 marqueeEnd = null
                                 draftPoints.clear()
@@ -506,6 +555,9 @@ fun StageCanvas(
                                 val deltaScreen = change.position - prevScreenPt
                                 prevScreenPt = change.position
                                 currentStagePt = toStage(change.position)
+                                if (!didMoveBeyondTap && hypot(currentStagePt.x - downStartStagePt.x, currentStagePt.y - downStartStagePt.y) > 10f) {
+                                    didMoveBeyondTap = true
+                                }
 
                                 when (tool) {
                                     ToolType.HAND -> {
@@ -567,10 +619,16 @@ fun StageCanvas(
                                                 )
                                             }
                                             SelectDragKind.VECTOR_MOVE -> {
-                                                viewModel.moveSelectedStrokeOrPoint(
-                                                    deltaScreen.x / liveScale,
-                                                    deltaScreen.y / liveScale
-                                                )
+                                                if (tappedMultiPointKey == null || didMoveBeyondTap) {
+                                                    if (!undoSnapshotTaken) {
+                                                        viewModel.beginGestureSnapshot()
+                                                        undoSnapshotTaken = true
+                                                    }
+                                                    viewModel.moveSelectedStrokeOrPoint(
+                                                        deltaScreen.x / liveScale,
+                                                        deltaScreen.y / liveScale
+                                                    )
+                                                }
                                             }
                                             SelectDragKind.BONE -> {
                                                 val bId = draggingBoneId
@@ -749,28 +807,31 @@ fun StageCanvas(
                                         viewModel.selectBone(tappedBone.bone.id)
                                     }
                                 }
+                            } else if (tool == ToolType.SELECT &&
+                                tappedMultiPointKey != null &&
+                                !didMoveBeyondTap &&
+                                wasMultiPointAlreadySelected
+                            ) {
+                                viewModel.deselectPoint(tappedMultiPointKey!!.first, tappedMultiPointKey!!.second)
                             } else if (tool == ToolType.SELECT && selectDragKind == SelectDragKind.MARQUEE &&
                                 marqueeStart != null && marqueeEnd != null
                             ) {
                                 val s = marqueeStart!!
                                 val e = marqueeEnd!!
+                                val isMultiPt = upState.selectMode == SelectTargetMode.MULTI_POINT || upState.multiPointSelect
                                 if (hypot(e.x - s.x, e.y - s.y) > 20f) {
-                                    if (upState.selectMode == SelectTargetMode.POINT) {
-                                        viewModel.selectPointsInMarquee(
-                                            minOf(s.x, e.x),
-                                            minOf(s.y, e.y),
-                                            maxOf(s.x, e.x),
-                                            maxOf(s.y, e.y)
-                                        )
+                                    val minX = minOf(s.x, e.x)
+                                    val minY = minOf(s.y, e.y)
+                                    val maxX = maxOf(s.x, e.x)
+                                    val maxY = maxOf(s.y, e.y)
+                                    if (isMultiPt) {
+                                        viewModel.selectPointsInMarquee(minX, minY, maxX, maxY, additive = true)
+                                    } else if (upState.selectMode == SelectTargetMode.POINT) {
+                                        viewModel.selectPointsInMarquee(minX, minY, maxX, maxY, additive = false)
                                     } else {
-                                        viewModel.selectStrokesInMarquee(
-                                            minOf(s.x, e.x),
-                                            minOf(s.y, e.y),
-                                            maxOf(s.x, e.x),
-                                            maxOf(s.y, e.y)
-                                        )
+                                        viewModel.selectStrokesInMarquee(minX, minY, maxX, maxY)
                                     }
-                                } else {
+                                } else if (!isMultiPt) {
                                     viewModel.clearSelection()
                                 }
                             } else if (tool == ToolType.BIND_POINTS && marqueeStart != null && marqueeEnd != null) {
@@ -796,6 +857,10 @@ fun StageCanvas(
                         isMultiTouch = false
                         selectDragKind = SelectDragKind.NONE
                         didDragZoom = false
+                        tappedMultiPointKey = null
+                        wasMultiPointAlreadySelected = false
+                        didMoveBeyondTap = false
+                        undoSnapshotTaken = false
                         marqueeStart = null
                         marqueeEnd = null
                         draftPoints.clear()
@@ -1827,6 +1892,14 @@ private fun DrawScope.drawComposeVectorMaskWireframes(
                         style = Stroke(width = 3.5f)
                     )
                 }
+                if (isPtSelected) {
+                    drawCircle(
+                        color = ProGoldBright,
+                        radius = 20f,
+                        center = wp,
+                        style = Stroke(width = 3.5f)
+                    )
+                }
                 drawCircle(
                     color = if (isPtSelected) ProGoldBright else if (isStrokeSelected) ProGold else wireColor,
                     radius = if (isPtSelected) 13f else 9f,
@@ -1958,6 +2031,14 @@ private fun DrawScope.drawComposeVectorLayer(
                         style = Stroke(width = 3.5f)
                     )
                 }
+                if (isPtSelected) {
+                    drawCircle(
+                        color = ProGoldBright,
+                        radius = 20f,
+                        center = wp,
+                        style = Stroke(width = 3.5f)
+                    )
+                }
                 drawCircle(
                     color = if (isPtSelected) ProGoldBright else if (isStrokeSelected) ProGold else VectorCyan,
                     radius = if (isPtSelected) 13f else 9f,
@@ -2035,6 +2116,14 @@ private fun DrawScope.drawComposeVectorLayer(
                     drawCircle(
                         color = if (isBoundToSel) BoneRuby else BoneRuby.copy(alpha = 0.65f),
                         radius = if (isBoundToSel) 17f else 13f,
+                        center = wp,
+                        style = Stroke(width = 3.5f)
+                    )
+                }
+                if (isPtSelected) {
+                    drawCircle(
+                        color = ProGoldBright,
+                        radius = 20f,
                         center = wp,
                         style = Stroke(width = 3.5f)
                     )
