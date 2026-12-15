@@ -66,6 +66,7 @@ import com.example.model.FillStyle
 import com.example.model.LayerType
 import com.example.model.ParticlePreset
 import com.example.model.ShapeKind
+import com.example.model.StudioLayer
 import com.example.model.ToolType
 import com.example.ui.theme.CameraEmerald
 import com.example.ui.theme.ProGold
@@ -387,6 +388,13 @@ private fun ToolOptionsBar(
     ) { uri ->
         if (uri != null) viewModel.setReferenceImage(uri)
     }
+    val pickLayerImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null && selectedLayer != null) {
+            viewModel.setLayerImageUri(selectedLayer.id, uri)
+        }
+    }
 
     Row(
         modifier = Modifier
@@ -445,6 +453,17 @@ private fun ToolOptionsBar(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("select_clear_button")
+                    )
+                }
+                if (selectedLayer?.type == LayerType.IMAGE) {
+                    ImageLayerQuickOptions(
+                        layer = selectedLayer,
+                        viewModel = viewModel,
+                        onPickImage = {
+                            pickLayerImageLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
                     )
                 }
             }
@@ -585,12 +604,121 @@ private fun ToolOptionsBar(
             }
 
             else -> {
-                Text(
-                    text = "${state.scene.title} • ${state.scene.fps}fps • 1920x1080 • ${state.lastAutoSaveLabel}",
-                    fontSize = 14.sp,
-                    color = TextSecondary
-                )
+                if (selectedLayer?.type == LayerType.IMAGE) {
+                    ImageLayerQuickOptions(
+                        layer = selectedLayer,
+                        viewModel = viewModel,
+                        onPickImage = {
+                            pickLayerImageLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                    )
+                } else {
+                    Text(
+                        text = "${state.scene.title} • ${state.scene.fps}fps • 1920x1080 • ${state.lastAutoSaveLabel}",
+                        fontSize = 14.sp,
+                        color = TextSecondary
+                    )
+                }
             }
         }
     }
+}
+
+@Composable
+private fun ImageLayerQuickOptions(
+    layer: StudioLayer,
+    viewModel: StudioViewModel,
+    onPickImage: () -> Unit
+) {
+    Text(
+        text = "${layer.name} (${(layer.imageScaleX * 100).toInt()}% • ${layer.imageRotationDeg.toInt()}°)",
+        fontSize = 14.sp,
+        color = CameraEmerald
+    )
+    FilterChip(
+        selected = false,
+        onClick = onPickImage,
+        label = { Text("Change Img", fontSize = 14.sp) },
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .testTag("topbar_image_change_btn")
+    )
+    FilterChip(
+        selected = false,
+        onClick = {
+            viewModel.updateImageLayerProps(
+                layer.id,
+                scaleX = (layer.imageScaleX - 0.15f).coerceIn(0.15f, 4.0f),
+                scaleY = (layer.imageScaleY - 0.15f).coerceIn(0.15f, 4.0f)
+            )
+        },
+        label = { Text("Size -", fontSize = 14.sp) },
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .testTag("topbar_image_size_down_btn")
+    )
+    FilterChip(
+        selected = false,
+        onClick = {
+            viewModel.updateImageLayerProps(
+                layer.id,
+                scaleX = (layer.imageScaleX + 0.15f).coerceIn(0.15f, 4.0f),
+                scaleY = (layer.imageScaleY + 0.15f).coerceIn(0.15f, 4.0f)
+            )
+        },
+        label = { Text("Size +", fontSize = 14.sp) },
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .testTag("topbar_image_size_up_btn")
+    )
+    FilterChip(
+        selected = false,
+        onClick = { viewModel.updateImageLayerProps(layer.id, rotationDeg = layer.imageRotationDeg - 15f) },
+        label = { Text("Rot -15°", fontSize = 14.sp) },
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .testTag("topbar_image_rot_ccw_btn")
+    )
+    FilterChip(
+        selected = false,
+        onClick = { viewModel.updateImageLayerProps(layer.id, rotationDeg = layer.imageRotationDeg + 15f) },
+        label = { Text("Rot +15°", fontSize = 14.sp) },
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .testTag("topbar_image_rot_cw_btn")
+    )
+    FilterChip(
+        selected = layer.imageFlipX,
+        onClick = { viewModel.updateImageLayerProps(layer.id, flipX = !layer.imageFlipX) },
+        label = { Text("Flip H", fontSize = 14.sp) },
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .testTag("topbar_image_flip_h_btn"),
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = CameraEmerald.copy(alpha = 0.22f),
+            selectedLabelColor = CameraEmerald
+        )
+    )
+    FilterChip(
+        selected = layer.imageFlipY,
+        onClick = { viewModel.updateImageLayerProps(layer.id, flipY = !layer.imageFlipY) },
+        label = { Text("Flip V", fontSize = 14.sp) },
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .testTag("topbar_image_flip_v_btn"),
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = CameraEmerald.copy(alpha = 0.22f),
+            selectedLabelColor = CameraEmerald
+        )
+    )
+    FilterChip(
+        selected = false,
+        onClick = { viewModel.resetImageLayerTransform(layer.id) },
+        label = { Text("Reset Img", fontSize = 14.sp) },
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .testTag("topbar_image_reset_btn")
+    )
 }

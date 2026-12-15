@@ -31,6 +31,13 @@ object SceneSerializer {
             obj.put("translateX", layer.translateX.toDouble())
             obj.put("translateY", layer.translateY.toDouble())
             if (layer.imageUriString != null) obj.put("imageUriString", layer.imageUriString)
+            obj.put("imageScaleX", layer.imageScaleX.toDouble())
+            obj.put("imageScaleY", layer.imageScaleY.toDouble())
+            obj.put("imageRotationDeg", layer.imageRotationDeg.toDouble())
+            obj.put("imageFlipX", layer.imageFlipX)
+            obj.put("imageFlipY", layer.imageFlipY)
+            obj.put("imageTintHex", layer.imageTintHex)
+            obj.put("imageCornerRadius", layer.imageCornerRadius.toDouble())
             obj.put("activeSwitchOption", layer.activeSwitchOption)
             obj.put("dynamicPhysics", layer.dynamicPhysics)
             obj.put("smartWarpEnabled", layer.smartWarpEnabled)
@@ -296,6 +303,13 @@ object SceneSerializer {
                         translateY = obj.optDouble("translateY", 0.0).toFloat(),
                         strokes = strokes,
                         imageUriString = if (obj.has("imageUriString")) obj.optString("imageUriString") else null,
+                        imageScaleX = obj.optDouble("imageScaleX", 1.0).toFloat(),
+                        imageScaleY = obj.optDouble("imageScaleY", 1.0).toFloat(),
+                        imageRotationDeg = obj.optDouble("imageRotationDeg", 0.0).toFloat(),
+                        imageFlipX = obj.optBoolean("imageFlipX", false),
+                        imageFlipY = obj.optBoolean("imageFlipY", false),
+                        imageTintHex = obj.optLong("imageTintHex", 0xFFFFFFFF),
+                        imageCornerRadius = obj.optDouble("imageCornerRadius", 0.0).toFloat(),
                         switchOptions = switchOpts,
                         activeSwitchOption = obj.optString("activeSwitchOption", ""),
                         dynamicPhysics = obj.optBoolean("dynamicPhysics", false),

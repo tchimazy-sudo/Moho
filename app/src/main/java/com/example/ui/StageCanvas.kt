@@ -41,11 +41,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -54,6 +58,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -114,7 +119,10 @@ private enum class SelectDragKind {
     MARQUEE,
     REF_MOVE,
     REF_SCALE,
-    REF_ROTATE
+    REF_ROTATE,
+    IMAGE_MOVE,
+    IMAGE_SCALE,
+    IMAGE_ROTATE
 }
 
 private data class RefImageLayout(
@@ -186,6 +194,7 @@ fun StageCanvas(
     var creatingBoneStart by remember { mutableStateOf<Offset?>(null) }
     var creatingBoneEnd by remember { mutableStateOf<Offset?>(null) }
     var draggingMeshCell by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var draggingImageLayerId by remember { mutableStateOf<String?>(null) }
     var marqueeStart by remember { mutableStateOf<Offset?>(null) }
     var marqueeEnd by remember { mutableStateOf<Offset?>(null) }
 
@@ -212,6 +221,7 @@ fun StageCanvas(
         val latestStageOriginX by rememberUpdatedState(stageOriginX)
         val latestStageOriginY by rememberUpdatedState(stageOriginY)
         val latestRefBitmap by rememberUpdatedState(referenceBitmap)
+        val latestDecodedImages by rememberUpdatedState(decodedImages)
 
         Canvas(
             modifier = Modifier
@@ -237,6 +247,7 @@ fun StageCanvas(
                         val downState = latestState
                         val downEval = latestEvaluated
                         val downRefBmp = latestRefBitmap
+                        val downImages = latestDecodedImages
                         val tool = downState.activeTool
 
                         when (tool) {
@@ -285,6 +296,14 @@ fun StageCanvas(
                                     hitTestReferencePicture(currentStagePt, downRefBmp, downState)
                                 } else SelectDragKind.NONE
 
+                                val selImgLayer = downState.scene.layers.firstOrNull {
+                                    it.id == downState.selectedLayerId && it.type == LayerType.IMAGE && it.visible && !it.locked
+                                }
+                                val selImgHit = if (selImgLayer != null) {
+                                    val (dx, dy) = downEval.layerOffsets[selImgLayer.id] ?: (selImgLayer.translateX to selImgLayer.translateY)
+                                    hitTestImageLayer(currentStagePt, selImgLayer, downImages[selImgLayer.id], downState.scene, dx, dy)
+                                } else SelectDragKind.NONE
+
                                 if (downState.selectAllActive) {
                                     viewModel.beginGestureSnapshot()
                                     selectDragKind = SelectDragKind.ALL_VECTORS
@@ -298,6 +317,10 @@ fun StageCanvas(
                                 ) {
                                     viewModel.selectReferenceImage(true)
                                     selectDragKind = SelectDragKind.REF_MOVE
+                                } else if (selImgLayer != null && (selImgHit == SelectDragKind.IMAGE_SCALE || selImgHit == SelectDragKind.IMAGE_ROTATE)) {
+                                    viewModel.beginGestureSnapshot()
+                                    draggingImageLayerId = selImgLayer.id
+                                    selectDragKind = selImgHit
                                 } else if (downState.selectMode == SelectTargetMode.POINT) {
                                     if (viewModel.selectNearestPoint(currentStagePt.x, currentStagePt.y, maxDist = 260f)) {
                                         viewModel.beginGestureSnapshot()
@@ -312,18 +335,27 @@ fun StageCanvas(
                                         viewModel.beginGestureSnapshot()
                                         selectDragKind = SelectDragKind.VECTOR_MOVE
                                     } else {
-                                        marqueeStart = currentStagePt
-                                        marqueeEnd = currentStagePt
-                                        selectDragKind = SelectDragKind.MARQUEE
+                                        val hitImg = findTopmostImageLayerHit(currentStagePt, downState.scene, downEval, downImages)
+                                        if (hitImg != null) {
+                                            viewModel.beginGestureSnapshot()
+                                            viewModel.selectLayer(hitImg.first.id)
+                                            draggingImageLayerId = hitImg.first.id
+                                            selectDragKind = hitImg.second
+                                        } else {
+                                            marqueeStart = currentStagePt
+                                            marqueeEnd = currentStagePt
+                                            selectDragKind = SelectDragKind.MARQUEE
+                                        }
                                     }
                                 } else {
                                     // AUTO mode:
-                                    // 1. If multi-selection already exists and user grabs one of them, move group
-                                    // 2. Else exact nearest point (< 52f)
-                                    // 3. Else nearest bone (< 75f)
-                                    // 4. Else shape / stroke / wider nearest point
-                                    // 5. Else reference picture (if visible & tapped inside)
-                                    // 6. Else marquee box selection
+                                    // 1. Multi-selection drag
+                                    // 2. Exact nearest vector point (< 52f)
+                                    // 3. Nearest bone (< 75f)
+                                    // 4. Vector shape / stroke / wider point
+                                    // 5. Image layer (selected or topmost visible unlocked)
+                                    // 6. Reference picture
+                                    // 7. Marquee box selection
                                     val multiMove = downState.selectedStrokeIds.size > 1 &&
                                         viewModel.selectStrokeOrPoint(currentStagePt.x, currentStagePt.y, SelectTargetMode.SHAPE)
                                     if (multiMove) {
@@ -342,13 +374,21 @@ fun StageCanvas(
                                         } else if (viewModel.selectStrokeOrPoint(currentStagePt.x, currentStagePt.y, SelectTargetMode.AUTO)) {
                                             viewModel.beginGestureSnapshot()
                                             selectDragKind = SelectDragKind.VECTOR_MOVE
-                                        } else if (refHit != SelectDragKind.NONE) {
-                                            viewModel.selectReferenceImage(true)
-                                            selectDragKind = refHit
                                         } else {
-                                            marqueeStart = currentStagePt
-                                            marqueeEnd = currentStagePt
-                                            selectDragKind = SelectDragKind.MARQUEE
+                                            val hitImg = findTopmostImageLayerHit(currentStagePt, downState.scene, downEval, downImages)
+                                            if (hitImg != null) {
+                                                viewModel.beginGestureSnapshot()
+                                                viewModel.selectLayer(hitImg.first.id)
+                                                draggingImageLayerId = hitImg.first.id
+                                                selectDragKind = hitImg.second
+                                            } else if (refHit != SelectDragKind.NONE) {
+                                                viewModel.selectReferenceImage(true)
+                                                selectDragKind = refHit
+                                            } else {
+                                                marqueeStart = currentStagePt
+                                                marqueeEnd = currentStagePt
+                                                selectDragKind = SelectDragKind.MARQUEE
+                                            }
                                         }
                                     }
                                 }
@@ -383,6 +423,7 @@ fun StageCanvas(
                             val liveEval = latestEvaluated
                             val liveScale = latestTotalScale
                             val liveRefBmp = latestRefBitmap
+                            val liveImages = latestDecodedImages
 
                             if (pressed.size >= 2) {
                                 isMultiTouch = true
@@ -393,6 +434,7 @@ fun StageCanvas(
                                 creatingBoneStart = null
                                 creatingBoneEnd = null
                                 draggingBoneId = null
+                                draggingImageLayerId = null
                                 draggingMeshCell = null
 
                                 val zoomChange = event.calculateZoom()
@@ -515,6 +557,35 @@ fun StageCanvas(
                                                         atan2((currentStagePt.y - layout.centerY).toDouble(), (currentStagePt.x - layout.centerX).toDouble())
                                                     ).toFloat() + 90f
                                                     viewModel.setReferenceRotation(ang)
+                                                }
+                                            }
+                                            SelectDragKind.IMAGE_MOVE -> {
+                                                draggingImageLayerId?.let { imgId ->
+                                                    viewModel.moveLayer(imgId, deltaScreen.x / liveScale, deltaScreen.y / liveScale)
+                                                }
+                                            }
+                                            SelectDragKind.IMAGE_SCALE -> {
+                                                val imgId = draggingImageLayerId
+                                                val imgLayer = liveState.scene.layers.firstOrNull { it.id == imgId }
+                                                if (imgLayer != null) {
+                                                    val (dx, dy) = liveEval.layerOffsets[imgLayer.id] ?: (imgLayer.translateX to imgLayer.translateY)
+                                                    val layout = computeImageLayerLayout(imgLayer, liveImages[imgLayer.id], liveState.scene, dx, dy)
+                                                    val baseRadius = hypot(layout.baseW / 2f, layout.baseH / 2f).coerceAtLeast(10f)
+                                                    val curRadius = hypot(currentStagePt.x - layout.centerX, currentStagePt.y - layout.centerY)
+                                                    val uniform = (curRadius / baseRadius).coerceIn(0.15f, 4.0f)
+                                                    viewModel.setImageLayerScaleLive(imgLayer.id, uniform, uniform)
+                                                }
+                                            }
+                                            SelectDragKind.IMAGE_ROTATE -> {
+                                                val imgId = draggingImageLayerId
+                                                val imgLayer = liveState.scene.layers.firstOrNull { it.id == imgId }
+                                                if (imgLayer != null) {
+                                                    val (dx, dy) = liveEval.layerOffsets[imgLayer.id] ?: (imgLayer.translateX to imgLayer.translateY)
+                                                    val layout = computeImageLayerLayout(imgLayer, liveImages[imgLayer.id], liveState.scene, dx, dy)
+                                                    val ang = Math.toDegrees(
+                                                        atan2((currentStagePt.y - layout.centerY).toDouble(), (currentStagePt.x - layout.centerX).toDouble())
+                                                    ).toFloat() + 90f
+                                                    viewModel.setImageLayerRotationLive(imgLayer.id, ang)
                                                 }
                                             }
                                             SelectDragKind.MARQUEE -> {
@@ -650,6 +721,7 @@ fun StageCanvas(
                         marqueeEnd = null
                         draftPoints.clear()
                         draggingBoneId = null
+                        draggingImageLayerId = null
                         creatingBoneStart = null
                         creatingBoneEnd = null
                         draggingMeshCell = null
@@ -762,7 +834,7 @@ fun StageCanvas(
                                 selectedPointIndex = if (layer.id == state.selectedLayerId) state.selectedPointIndex else null,
                                 textMeasurer = textMeasurer
                             )
-                            LayerType.IMAGE -> drawComposeImageLayer(decodedImages[layer.id], alpha)
+                            LayerType.IMAGE -> drawComposeImageLayer(layer, decodedImages[layer.id], scene, alpha)
                             LayerType.SWITCH -> drawComposeSwitchLayer(layer, evaluated.activeSwitches[layer.id] ?: layer.activeSwitchOption, alpha)
                             LayerType.PARTICLE -> {
                                 evaluated.particlesByLayer[layer.id].orEmpty().forEach { p ->
@@ -779,6 +851,21 @@ fun StageCanvas(
                             else -> Unit
                         }
                     }
+                }
+
+                // Selected Image Layer Adjustment Handles Overlay
+                val selImgLayer = scene.layers.firstOrNull {
+                    it.id == state.selectedLayerId && it.type == LayerType.IMAGE && it.visible
+                }
+                if (selImgLayer != null && (state.activeTool == ToolType.SELECT || draggingImageLayerId == selImgLayer.id)) {
+                    val (idx, idy) = evaluated.layerOffsets[selImgLayer.id] ?: (selImgLayer.translateX to selImgLayer.translateY)
+                    drawImageLayerSelectionHandles(
+                        layer = selImgLayer,
+                        bitmap = decodedImages[selImgLayer.id],
+                        scene = scene,
+                        dx = idx,
+                        dy = idy
+                    )
                 }
 
                 // Reference Picture Selection Handles Overlay
@@ -1173,6 +1260,80 @@ private fun hitTestReferencePicture(
     return SelectDragKind.NONE
 }
 
+private fun computeImageLayerLayout(
+    layer: StudioLayer,
+    bitmap: ImageBitmap?,
+    scene: StudioScene,
+    dx: Float,
+    dy: Float
+): RefImageLayout {
+    val bmpW = (bitmap?.width ?: 640).toFloat().coerceAtLeast(1f)
+    val bmpH = (bitmap?.height ?: 640).toFloat().coerceAtLeast(1f)
+    val fit = minOf(820f / bmpW, 640f / bmpH)
+    val baseW = bmpW * fit
+    val baseH = bmpH * fit
+    return RefImageLayout(
+        centerX = scene.stageWidth / 2f + dx,
+        centerY = scene.stageHeight / 2f + dy,
+        baseW = baseW,
+        baseH = baseH,
+        scaledW = baseW * layer.imageScaleX,
+        scaledH = baseH * layer.imageScaleY
+    )
+}
+
+private fun hitTestImageLayer(
+    stagePt: Offset,
+    layer: StudioLayer,
+    bitmap: ImageBitmap?,
+    scene: StudioScene,
+    dx: Float,
+    dy: Float
+): SelectDragKind {
+    val layout = computeImageLayerLayout(layer, bitmap, scene, dx, dy)
+    val offX = stagePt.x - layout.centerX
+    val offY = stagePt.y - layout.centerY
+    val rad = Math.toRadians(-layer.imageRotationDeg.toDouble())
+    val localX = (offX * cos(rad) - offY * sin(rad)).toFloat()
+    val localY = (offX * sin(rad) + offY * cos(rad)).toFloat()
+    val halfW = layout.scaledW / 2f
+    val halfH = layout.scaledH / 2f
+
+    if (hypot(localX, localY - (-halfH - 72f)) < 68f) {
+        return SelectDragKind.IMAGE_ROTATE
+    }
+    val corners = listOf(
+        Offset(-halfW, -halfH),
+        Offset(halfW, -halfH),
+        Offset(halfW, halfH),
+        Offset(-halfW, halfH)
+    )
+    if (corners.any { c -> hypot(localX - c.x, localY - c.y) < 68f }) {
+        return SelectDragKind.IMAGE_SCALE
+    }
+    if (abs(localX) <= halfW + 24f && abs(localY) <= halfH + 24f) {
+        return SelectDragKind.IMAGE_MOVE
+    }
+    return SelectDragKind.NONE
+}
+
+private fun findTopmostImageLayerHit(
+    stagePt: Offset,
+    scene: StudioScene,
+    eval: EvaluatedScene,
+    decodedImages: Map<String, ImageBitmap>
+): Pair<StudioLayer, SelectDragKind>? {
+    val imageLayers = scene.layers
+        .filter { it.type == LayerType.IMAGE && it.visible && !it.locked }
+        .sortedByDescending { it.zDepth }
+    for (layer in imageLayers) {
+        val (dx, dy) = eval.layerOffsets[layer.id] ?: (layer.translateX to layer.translateY)
+        val hit = hitTestImageLayer(stagePt, layer, decodedImages[layer.id], scene, dx, dy)
+        if (hit != SelectDragKind.NONE) return layer to hit
+    }
+    return null
+}
+
 private fun decodeOfflineImageBitmap(context: Context, uriStr: String): ImageBitmap? {
     return try {
         val uri = Uri.parse(uriStr)
@@ -1468,25 +1629,104 @@ private fun DrawScope.drawComposeVectorLayer(
     }
 }
 
-private fun DrawScope.drawComposeImageLayer(
+private fun DrawScope.drawImageLayerSelectionHandles(
+    layer: StudioLayer,
     bitmap: ImageBitmap?,
+    scene: StudioScene,
+    dx: Float,
+    dy: Float
+) {
+    val layout = computeImageLayerLayout(layer, bitmap, scene, dx, dy)
+    val halfW = layout.scaledW / 2f
+    val halfH = layout.scaledH / 2f
+    withTransform({
+        translate(layout.centerX, layout.centerY)
+        rotate(layer.imageRotationDeg, pivot = Offset.Zero)
+    }) {
+        drawRect(
+            color = CameraEmerald,
+            topLeft = Offset(-halfW, -halfH),
+            size = Size(layout.scaledW, layout.scaledH),
+            style = Stroke(width = 4f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f)))
+        )
+        drawLine(CameraEmerald, Offset(0f, -halfH), Offset(0f, -halfH - 72f), strokeWidth = 4f)
+        drawCircle(CameraEmerald, radius = 18f, center = Offset(0f, -halfH - 72f))
+        drawCircle(Color.White, radius = 8f, center = Offset(0f, -halfH - 72f))
+
+        listOf(
+            Offset(-halfW, -halfH),
+            Offset(halfW, -halfH),
+            Offset(halfW, halfH),
+            Offset(-halfW, halfH)
+        ).forEach { corner ->
+            drawCircle(CameraEmerald, radius = 18f, center = corner)
+            drawCircle(Color.White, radius = 8f, center = corner)
+        }
+    }
+}
+
+private fun DrawScope.drawComposeImageLayer(
+    layer: StudioLayer,
+    bitmap: ImageBitmap?,
+    scene: StudioScene,
     alpha: Float
 ) {
-    val destOffset = IntOffset(660, 240)
-    val destSize = IntSize(600, 600)
-    if (bitmap != null) {
-        drawImage(
-            image = bitmap,
-            dstOffset = destOffset,
-            dstSize = destSize,
-            alpha = alpha
+    val layout = computeImageLayerLayout(layer, bitmap, scene, 0f, 0f)
+    val halfW = layout.scaledW / 2f
+    val halfH = layout.scaledH / 2f
+    val drawW = layout.scaledW.roundToInt().coerceAtLeast(1)
+    val drawH = layout.scaledH.roundToInt().coerceAtLeast(1)
+    val tintFilter = if (layer.imageTintHex != 0xFFFFFFFF) {
+        ColorFilter.tint(Color(layer.imageTintHex), BlendMode.Modulate)
+    } else null
+
+    withTransform({
+        translate(layout.centerX, layout.centerY)
+        rotate(layer.imageRotationDeg, pivot = Offset.Zero)
+        scale(
+            scaleX = if (layer.imageFlipX) -1f else 1f,
+            scaleY = if (layer.imageFlipY) -1f else 1f,
+            pivot = Offset.Zero
         )
-    } else {
-        drawRoundRect(
-            color = Color(0xFFCBD5E1).copy(alpha = alpha),
-            topLeft = Offset(destOffset.x.toFloat(), destOffset.y.toFloat()),
-            size = Size(destSize.width.toFloat(), destSize.height.toFloat())
-        )
+    }) {
+        val clip = if (layer.imageCornerRadius > 0f) {
+            Path().apply {
+                addRoundRect(
+                    RoundRect(
+                        left = -halfW,
+                        top = -halfH,
+                        right = halfW,
+                        bottom = halfH,
+                        cornerRadius = CornerRadius(layer.imageCornerRadius, layer.imageCornerRadius)
+                    )
+                )
+            }
+        } else null
+
+        val drawBody: DrawScope.() -> Unit = {
+            if (bitmap != null) {
+                drawImage(
+                    image = bitmap,
+                    dstOffset = IntOffset((-halfW).roundToInt(), (-halfH).roundToInt()),
+                    dstSize = IntSize(drawW, drawH),
+                    alpha = alpha,
+                    colorFilter = tintFilter
+                )
+            } else {
+                drawRoundRect(
+                    color = Color(0xFFCBD5E1).copy(alpha = alpha),
+                    topLeft = Offset(-halfW, -halfH),
+                    size = Size(layout.scaledW, layout.scaledH),
+                    cornerRadius = CornerRadius(layer.imageCornerRadius, layer.imageCornerRadius)
+                )
+            }
+        }
+
+        if (clip != null) {
+            clipPath(clip) { drawBody() }
+        } else {
+            drawBody()
+        }
     }
 }
 

@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -407,6 +408,187 @@ private fun LayerRowCard(
                     modifier = Modifier.weight(1f),
                     colors = SliderDefaults.colors(thumbColor = CameraEmerald, activeTrackColor = CameraEmerald)
                 )
+            }
+            if (layer.type == LayerType.IMAGE) {
+                val changeImageLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.PickVisualMedia()
+                ) { uri ->
+                    if (uri != null) viewModel.setLayerImageUri(layer.id, uri)
+                }
+                val tintOptions = listOf(
+                    0xFFFFFFFFL to "Normal",
+                    0xFFFFD54FL to "Gold",
+                    0xFF38BDF8L to "Cyan",
+                    0xFFFB7185L to "Rose",
+                    0xFF34D399L to "Mint",
+                    0xFF94A3B8L to "Cool Grey"
+                )
+                HorizontalDivider(color = StudioBorderSubtle, modifier = Modifier.padding(vertical = 4.dp))
+                Text(
+                    text = "Image Adjustments",
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                    color = CameraEmerald
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            changeImageLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("image_layer_change_btn"),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text("Change Image", fontSize = 13.sp, color = VectorCyan, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.resetImageLayerTransform(layer.id) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("image_layer_reset_btn"),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text("Reset Image", fontSize = 13.sp, color = ProGold, maxLines = 1)
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "Width ${(layer.imageScaleX * 100).toInt()}%",
+                        fontSize = 12.sp,
+                        color = TextSecondary,
+                        modifier = Modifier.width(86.dp)
+                    )
+                    Slider(
+                        value = layer.imageScaleX,
+                        onValueChange = { viewModel.setImageLayerScaleLive(layer.id, it, layer.imageScaleY) },
+                        valueRange = 0.15f..4.0f,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("image_scale_x_slider"),
+                        colors = SliderDefaults.colors(thumbColor = CameraEmerald, activeTrackColor = CameraEmerald)
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "Height ${(layer.imageScaleY * 100).toInt()}%",
+                        fontSize = 12.sp,
+                        color = TextSecondary,
+                        modifier = Modifier.width(86.dp)
+                    )
+                    Slider(
+                        value = layer.imageScaleY,
+                        onValueChange = { viewModel.setImageLayerScaleLive(layer.id, layer.imageScaleX, it) },
+                        valueRange = 0.15f..4.0f,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("image_scale_y_slider"),
+                        colors = SliderDefaults.colors(thumbColor = CameraEmerald, activeTrackColor = CameraEmerald)
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "Rotate ${layer.imageRotationDeg.toInt()}°",
+                        fontSize = 12.sp,
+                        color = TextSecondary,
+                        modifier = Modifier.width(86.dp)
+                    )
+                    Slider(
+                        value = layer.imageRotationDeg,
+                        onValueChange = { viewModel.setImageLayerRotationLive(layer.id, it) },
+                        valueRange = -180f..180f,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("image_rotation_slider"),
+                        colors = SliderDefaults.colors(thumbColor = ProGold, activeTrackColor = ProGold)
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "Corners ${layer.imageCornerRadius.toInt()}",
+                        fontSize = 12.sp,
+                        color = TextSecondary,
+                        modifier = Modifier.width(86.dp)
+                    )
+                    Slider(
+                        value = layer.imageCornerRadius,
+                        onValueChange = { viewModel.updateImageLayerProps(layer.id, cornerRadius = it) },
+                        valueRange = 0f..180f,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("image_corner_slider"),
+                        colors = SliderDefaults.colors(thumbColor = VectorCyan, activeTrackColor = VectorCyan)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = layer.imageFlipX,
+                        onClick = { viewModel.updateImageLayerProps(layer.id, flipX = !layer.imageFlipX) },
+                        label = { Text("Flip H", fontSize = 13.sp) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("image_flip_x_btn"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = CameraEmerald.copy(alpha = 0.22f),
+                            selectedLabelColor = CameraEmerald
+                        )
+                    )
+                    FilterChip(
+                        selected = layer.imageFlipY,
+                        onClick = { viewModel.updateImageLayerProps(layer.id, flipY = !layer.imageFlipY) },
+                        label = { Text("Flip V", fontSize = 13.sp) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("image_flip_y_btn"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = CameraEmerald.copy(alpha = 0.22f),
+                            selectedLabelColor = CameraEmerald
+                        )
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text("Tint", fontSize = 12.sp, color = TextSecondary, modifier = Modifier.padding(end = 4.dp))
+                    tintOptions.forEachIndexed { idx, (hex, label) ->
+                        val isTintSelected = layer.imageTintHex == hex
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable { viewModel.updateImageLayerProps(layer.id, tintHex = hex) }
+                                .testTag("image_tint_${idx}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(hex))
+                                    .border(
+                                        width = if (isTintSelected) 2.5.dp else 1.dp,
+                                        color = if (isTintSelected) ProGold else StudioBorderSubtle,
+                                        shape = CircleShape
+                                    )
+                            )
+                        }
+                    }
+                }
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),

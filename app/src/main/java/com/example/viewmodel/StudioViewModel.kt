@@ -1144,6 +1144,108 @@ class StudioViewModel(
         }
     }
 
+    fun setLayerImageUri(id: String, uri: Uri) {
+        pushSceneUpdate("Updated layer image") { sc ->
+            sc.copy(layers = sc.layers.map {
+                if (it.id == id) it.copy(imageUriString = uri.toString()) else it
+            })
+        }
+    }
+
+    fun moveLayer(id: String, dx: Float, dy: Float) {
+        val frame = _uiState.value.currentFrame
+        updateSceneLive { sc ->
+            var updatedLayer: StudioLayer? = null
+            val layers = sc.layers.map { l ->
+                if (l.id != id || l.locked) l
+                else {
+                    val moved = l.copy(
+                        translateX = (l.translateX + dx).coerceIn(-1600f, 1600f),
+                        translateY = (l.translateY + dy).coerceIn(-1000f, 1000f)
+                    )
+                    updatedLayer = moved
+                    moved
+                }
+            }
+            val ul = updatedLayer
+            val kfs = if (_uiState.value.autoKeyframeEnabled && ul != null) {
+                upsertKeyframe(sc.keyframes, frame, TrackKind.LAYER, id) {
+                    it.copy(posX = ul.translateX, posY = ul.translateY)
+                }
+            } else sc.keyframes
+            sc.copy(layers = layers, keyframes = kfs)
+        }
+    }
+
+    fun setImageLayerScaleLive(id: String, scaleX: Float, scaleY: Float) {
+        updateSceneLive { sc ->
+            sc.copy(layers = sc.layers.map { l ->
+                if (l.id != id || l.locked) l
+                else l.copy(
+                    imageScaleX = scaleX.coerceIn(0.15f, 4.0f),
+                    imageScaleY = scaleY.coerceIn(0.15f, 4.0f)
+                )
+            })
+        }
+    }
+
+    fun setImageLayerRotationLive(id: String, rotationDeg: Float) {
+        val norm = ((rotationDeg + 180f) % 360f + 360f) % 360f - 180f
+        updateSceneLive { sc ->
+            sc.copy(layers = sc.layers.map { l ->
+                if (l.id != id || l.locked) l else l.copy(imageRotationDeg = norm)
+            })
+        }
+    }
+
+    fun updateImageLayerProps(
+        id: String,
+        scaleX: Float? = null,
+        scaleY: Float? = null,
+        rotationDeg: Float? = null,
+        flipX: Boolean? = null,
+        flipY: Boolean? = null,
+        tintHex: Long? = null,
+        cornerRadius: Float? = null
+    ) {
+        pushSceneUpdate { sc ->
+            sc.copy(layers = sc.layers.map { l ->
+                if (l.id != id || l.locked) l
+                else {
+                    val nextRot = rotationDeg?.let { ((it + 180f) % 360f + 360f) % 360f - 180f } ?: l.imageRotationDeg
+                    l.copy(
+                        imageScaleX = (scaleX ?: l.imageScaleX).coerceIn(0.15f, 4.0f),
+                        imageScaleY = (scaleY ?: l.imageScaleY).coerceIn(0.15f, 4.0f),
+                        imageRotationDeg = nextRot,
+                        imageFlipX = flipX ?: l.imageFlipX,
+                        imageFlipY = flipY ?: l.imageFlipY,
+                        imageTintHex = tintHex ?: l.imageTintHex,
+                        imageCornerRadius = (cornerRadius ?: l.imageCornerRadius).coerceIn(0f, 180f)
+                    )
+                }
+            })
+        }
+    }
+
+    fun resetImageLayerTransform(id: String) {
+        pushSceneUpdate("Reset image layer adjustments") { sc ->
+            sc.copy(layers = sc.layers.map { l ->
+                if (l.id != id) l
+                else l.copy(
+                    translateX = 0f,
+                    translateY = 0f,
+                    imageScaleX = 1f,
+                    imageScaleY = 1f,
+                    imageRotationDeg = 0f,
+                    imageFlipX = false,
+                    imageFlipY = false,
+                    imageTintHex = 0xFFFFFFFF,
+                    imageCornerRadius = 0f
+                )
+            })
+        }
+    }
+
     fun moveLayerUp(id: String) {
         val list = _uiState.value.scene.layers.toMutableList()
         val idx = list.indexOfFirst { it.id == id }

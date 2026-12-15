@@ -2,11 +2,14 @@ package com.example.export
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
 import android.graphics.Shader
 import android.media.MediaCodec
@@ -76,24 +79,31 @@ object OfflineExportEngine {
                 return@withContext Result.success("Exported ${scene.title}.toonzity offline!")
             }
 
-            if (config.format == ExportFormat.MP4) {
-                val tempFile = File(context.cacheDir, "toonzity_export_${System.currentTimeMillis()}.mp4")
-                encodeMp4Offline(scene, config, tempFile, onProgress)
-                context.contentResolver.openOutputStream(targetUri)?.use { out ->
-                    tempFile.inputStream().use { input -> input.copyTo(out) }
-                } ?: error("Cannot open output stream")
-                tempFile.delete()
-                return@withContext Result.success("Exported MP4 offline (${config.resolution.label}, ${config.fps}fps, No Watermark)!")
-            }
-
-            context.contentResolver.openOutputStream(targetUri)?.use { out ->
-                when (config.format) {
-                    ExportFormat.GIF -> encodeGifOffline(scene, config, out, onProgress)
-                    ExportFormat.PNG_SEQUENCE -> encodePngZipOffline(scene, config, out, onProgress)
-                    ExportFormat.SPRITE_SHEET -> encodeSpriteSheetOffline(scene, config, out, onProgress)
-                    else -> Unit
+            val imageBitmaps = decodeLayerBitmaps(context, scene)
+            try {
+                if (config.format == ExportFormat.MP4) {
+                    val tempFile = File(context.cacheDir, "toonzity_export_${System.currentTimeMillis()}.mp4")
+                    encodeMp4Offline(scene, config, tempFile, imageBitmaps, onProgress)
+                    context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                        tempFile.inputStream().use { input -> input.copyTo(out) }
+                    } ?: error("Cannot open output stream")
+                    tempFile.delete()
+                    return@withContext Result.success("Exported MP4 offline (${config.resolution.label}, ${config.fps}fps, No Watermark)!")
                 }
-            } ?: error("Cannot open output stream")
+
+                context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                    when (config.format) {
+                        ExportFormat.GIF -> encodeGifOffline(scene, config, out, imageBitmaps, onProgress)
+                        ExportFormat.PNG_SEQUENCE -> encodePngZipOffline(scene, config, out, imageBitmaps, onProgress)
+                        ExportFormat.SPRITE_SHEET -> encodeSpriteSheetOffline(scene, config, out, imageBitmaps, onProgress)
+                        else -> Unit
+                    }
+                } ?: error("Cannot open output stream")
+            } finally {
+                imageBitmaps.values.forEach { bmp ->
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
+            }
 
             Result.success("Exported ${config.format.label} offline (No Watermark)!")
         } catch (e: Exception) {
@@ -101,10 +111,41 @@ object OfflineExportEngine {
         }
     }
 
+    private fun decodeLayerBitmaps(context: Context, scene: StudioScene): Map<String, Bitmap> {
+        val map = mutableMapOf<String, Bitmap>()
+        scene.layers.forEach { layer ->
+            val uriStr = layer.imageUriString
+            if (layer.type == LayerType.IMAGE && !uriStr.isNullOrBlank()) {
+                try {
+                    val uri = Uri.parse(uriStr)
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, bounds)
+                    }
+                    var sample = 1
+                    val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                    while (maxDim / sample > 1920) {
+                        sample *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    val bmp = context.contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, opts)
+                    }
+                    if (bmp != null) {
+                        map[layer.id] = bmp
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+        return map
+    }
+
     private fun encodeMp4Offline(
         scene: StudioScene,
         config: ExportConfig,
         outputFile: File,
+        imageBitmaps: Map<String, Bitmap>,
         onProgress: (Float) -> Unit
     ) {
         // Align to 16-pixel macroblock multiples; cap MP4 surface to 1920x1080 if encoder limits 4K on mobile
@@ -160,7 +201,7 @@ object OfflineExportEngine {
             val bmpCanvas = Canvas(bitmap)
             for (f in 0 until totalFrames) {
                 val eval = SceneEvaluator.evaluate(scene, f)
-                renderSceneToAndroidCanvas(bmpCanvas, scene, eval, width, height, transparentBg = false)
+                renderSceneToAndroidCanvas(bmpCanvas, scene, eval, width, height, transparentBg = false, imageBitmaps = imageBitmaps)
 
                 val surfCanvas = surface.lockCanvas(null)
                 try {
@@ -191,6 +232,7 @@ object OfflineExportEngine {
         scene: StudioScene,
         config: ExportConfig,
         out: OutputStream,
+        imageBitmaps: Map<String, Bitmap>,
         onProgress: (Float) -> Unit
     ) {
         val w = config.resolution.width.coerceAtMost(1920)
@@ -203,7 +245,7 @@ object OfflineExportEngine {
         ZipOutputStream(out).use { zip ->
             frames.forEachIndexed { idx, frameNum ->
                 val eval = SceneEvaluator.evaluate(scene, frameNum)
-                renderSceneToAndroidCanvas(canvas, scene, eval, w, h, config.transparentBackground)
+                renderSceneToAndroidCanvas(canvas, scene, eval, w, h, config.transparentBackground, imageBitmaps)
                 zip.putNextEntry(ZipEntry("frame_${frameNum.toString().padStart(4, '0')}.png"))
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, zip)
                 zip.closeEntry()
@@ -217,6 +259,7 @@ object OfflineExportEngine {
         scene: StudioScene,
         config: ExportConfig,
         out: OutputStream,
+        imageBitmaps: Map<String, Bitmap>,
         onProgress: (Float) -> Unit
     ) {
         val cols = 4
@@ -235,7 +278,7 @@ object OfflineExportEngine {
         for (i in 0 until totalCells) {
             val frameNum = (i * scene.totalFrames) / totalCells
             val eval = SceneEvaluator.evaluate(scene, frameNum)
-            renderSceneToAndroidCanvas(cellCanvas, scene, eval, cellW, cellH, config.transparentBackground)
+            renderSceneToAndroidCanvas(cellCanvas, scene, eval, cellW, cellH, config.transparentBackground, imageBitmaps)
             val cx = (i % cols) * cellW.toFloat()
             val cy = (i / cols) * cellH.toFloat()
             sheetCanvas.drawBitmap(cellBmp, cx, cy, null)
@@ -250,6 +293,7 @@ object OfflineExportEngine {
         scene: StudioScene,
         config: ExportConfig,
         out: OutputStream,
+        imageBitmaps: Map<String, Bitmap>,
         onProgress: (Float) -> Unit
     ) {
         val w = 480
@@ -295,7 +339,7 @@ object OfflineExportEngine {
 
         frameIndices.forEachIndexed { idx, frameNum ->
             val eval = SceneEvaluator.evaluate(scene, frameNum)
-            renderSceneToAndroidCanvas(canvas, scene, eval, w, h, transparentBg = false)
+            renderSceneToAndroidCanvas(canvas, scene, eval, w, h, transparentBg = false, imageBitmaps = imageBitmaps)
             bmp.getPixels(pixels, 0, w, 0, 0, w, h)
             for (i in pixels.indices) {
                 val px = pixels[i]
@@ -400,10 +444,11 @@ object OfflineExportEngine {
         eval: EvaluatedScene,
         outWidth: Int,
         outHeight: Int,
-        transparentBg: Boolean
+        transparentBg: Boolean,
+        imageBitmaps: Map<String, Bitmap> = emptyMap()
     ) {
         if (transparentBg) {
-            canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         } else {
             canvas.drawColor(Color.WHITE)
         }
@@ -444,15 +489,62 @@ object OfflineExportEngine {
                 LayerType.VECTOR -> drawVectorLayer(canvas, layer, alphaInt, paint, strokePaint)
                 LayerType.SWITCH -> drawSwitchLayer(canvas, layer, eval.activeSwitches[layer.id] ?: layer.activeSwitchOption, alphaInt, paint, strokePaint)
                 LayerType.PARTICLE -> drawParticleLayer(canvas, eval.particlesByLayer[layer.id].orEmpty(), alphaInt, paint)
-                LayerType.IMAGE -> {
-                    paint.color = Color.argb(alphaInt, 226, 232, 240)
-                    paint.style = Paint.Style.FILL
-                    canvas.drawRoundRect(RectF(760f, 340f, 1160f, 740f), 20f, 20f, paint)
-                }
+                LayerType.IMAGE -> drawImageLayer(canvas, layer, imageBitmaps[layer.id], scene, alphaInt, paint)
                 else -> Unit
             }
             canvas.restore()
         }
+        canvas.restore()
+    }
+
+    private fun drawImageLayer(
+        canvas: Canvas,
+        layer: StudioLayer,
+        bitmap: Bitmap?,
+        scene: StudioScene,
+        alphaInt: Int,
+        paint: Paint
+    ) {
+        val bmpW = (bitmap?.width ?: 640).toFloat().coerceAtLeast(1f)
+        val bmpH = (bitmap?.height ?: 640).toFloat().coerceAtLeast(1f)
+        val fit = minOf(820f / bmpW, 640f / bmpH)
+        val scaledW = bmpW * fit * layer.imageScaleX
+        val scaledH = bmpH * fit * layer.imageScaleY
+        val halfW = scaledW / 2f
+        val halfH = scaledH / 2f
+
+        canvas.save()
+        canvas.translate(scene.stageWidth / 2f, scene.stageHeight / 2f)
+        canvas.rotate(layer.imageRotationDeg)
+        canvas.scale(
+            if (layer.imageFlipX) -1f else 1f,
+            if (layer.imageFlipY) -1f else 1f
+        )
+
+        val rect = RectF(-halfW, -halfH, halfW, halfH)
+        if (layer.imageCornerRadius > 0f) {
+            val clip = Path().apply {
+                addRoundRect(rect, layer.imageCornerRadius, layer.imageCornerRadius, Path.Direction.CW)
+            }
+            canvas.clipPath(clip)
+        }
+
+        paint.reset()
+        paint.isAntiAlias = true
+        paint.isFilterBitmap = true
+        paint.colorFilter = if (layer.imageTintHex != 0xFFFFFFFF) {
+            PorterDuffColorFilter(layer.imageTintHex.toInt(), PorterDuff.Mode.MULTIPLY)
+        } else null
+
+        if (bitmap != null && !bitmap.isRecycled) {
+            paint.alpha = alphaInt
+            canvas.drawBitmap(bitmap, null, rect, paint)
+        } else {
+            paint.style = Paint.Style.FILL
+            paint.color = Color.argb(alphaInt, 203, 213, 225)
+            canvas.drawRoundRect(rect, layer.imageCornerRadius, layer.imageCornerRadius, paint)
+        }
+        paint.colorFilter = null
         canvas.restore()
     }
 
