@@ -1,0 +1,6 @@
+{
+  "name": "Toonzity PRO",
+  "description": "Toonzity PRO — 100% Offline Moho-class 2D bone, vector, physics, lip-sync, and particle animation studio by Tinotenda Arthur Chimhawi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1164 @@
+package com.example.viewmodel
+
+import android.content.Context
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.audio.OfflineAudioEngine
+import com.example.data.LeaderboardEntity
+import com.example.data.OfflineStudioRepository
+import com.example.data.ProjectEntity
+import com.example.export.ExportConfig
+import com.example.export.OfflineExportEngine
+import com.example.model.AudioClip
+import com.example.model.BoneItem
+import com.example.model.BooleanOp
+import com.example.model.CameraState
+import com.example.model.EasingType
+import com.example.model.FillStyle
+import com.example.model.InspectorTab
+import com.example.model.Keyframe
+import com.example.model.LayerType
+import com.example.model.MeshVertexOffset
+import com.example.model.OfflineSfx
+import com.example.model.ParticleConfig
+import com.example.model.ParticlePreset
+import com.example.model.SceneSerializer
+import com.example.model.ShapeKind
+import com.example.model.SmartBoneAction
+import com.example.model.StudioAction
+import com.example.model.StudioLayer
+import com.example.model.StudioScene
+import com.example.model.ToolType
+import com.example.model.TrackKind
+import com.example.model.VectorPoint
+import com.example.model.VectorStroke
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+import kotlin.math.atan2
+import kotlin.math.hypot
+
+enum class StudioDialog {
+    NONE,
+    PROJECTS,
+    LEADERBOARD,
+    EXPORT,
+    ABOUT,
+    CREATE_SMART_BONE,
+    ADD_ACTION,
+    TEXT_TOOL
+}
+
+data class StudioUiState(
+    val scene: StudioScene = SceneSerializer.createStarterScene("hero_rig"),
+    val showSplash: Boolean = true,
+    val activeTool: ToolType = ToolType.BONE,
+    val activeInspectorTab: InspectorTab = InspectorTab.LAYERS,
+    val inspectorOpen: Boolean = false,
+    val timelineExpanded: Boolean = true,
+    val selectedLayerId: String? = "layer_head",
+    val selectedBoneId: String? = "bone_arm_l",
+    val selectedShapeKind: ShapeKind = ShapeKind.RECT,
+    val activeFillStyle: FillStyle = FillStyle.SOLID,
+    val activeBooleanOp: BooleanOp = BooleanOp.NONE,
+    val strokeColorHex: Long = 0xFF0F172A,
+    val fillColorHex: Long = 0xFF38BDF8,
+    val fillSecondaryColorHex: Long = 0xFFE5B84B,
+    val strokeWidth: Float = 8f,
+    val smoothness: Float = 5f,
+    val lineCapRound: Boolean = true,
+    val autoParentBone: Boolean = true,
+    val currentFrame: Int = 0,
+    val isPlaying: Boolean = false,
+    val isLooping: Boolean = true,
+    val playbackSpeed: Float = 1f,
+    val onionSkinEnabled: Boolean = true,
+    val gridEnabled: Boolean = true,
+    val guidesEnabled: Boolean = true,
+    val safeAreaEnabled: Boolean = false,
+    val autoKeyframeEnabled: Boolean = true,
+    val stageZoom: Float = 1f,
+    val stagePanX: Float = 0f,
+    val stagePanY: Float = 0f,
+    val playingActionId: String? = null,
+    val physicsTick: Int = 0,
+    val copiedKeyframe: Keyframe? = null,
+    val selectedKeyframeId: String? = null,
+    val layerSearchQuery: String = "",
+    val activeDialog: StudioDialog = StudioDialog.NONE,
+    val exportProgress: Float? = null,
+    val statusMessage: String? = null,
+    val isRecordingMic: Boolean = false,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val lastAutoSaveLabel: String = "Local Auto-Save Ready",
+    val pendingTextPos: Pair<Float, Float>? = null
+)
+
+class StudioViewModel(
+    private val repository: OfflineStudioRepository
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(StudioUiState())
+    val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
+
+    val projects: StateFlow<List<ProjectEntity>> = repository.projects
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val leaderboard: StateFlow<List<LeaderboardEntity>> = repository.leaderboard
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val undoStack = ArrayDeque<StudioScene>()
+    private val redoStack = ArrayDeque<StudioScene>()
+    private var playbackJob: Job? = null
+    private var autoSaveJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            val loaded = repository.ensureSeeded()
+            _uiState.update {
+                it.copy(
+                    scene = loaded,
+                    selectedLayerId = loaded.layers.firstOrNull { l -> l.type != LayerType.GROUP }?.id ?: loaded.layers.firstOrNull()?.id,
+                    selectedBoneId = loaded.bones.firstOrNull()?.id
+                )
+            }
+            delay(2000)
+            _uiState.update { it.copy(showSplash = false) }
+        }
+    }
+
+    fun dismissSplash() {
+        _uiState.update { it.copy(showSplash = false) }
+    }
+
+    fun clearStatusMessage() {
+        _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    private fun pushSceneUpdate(toast: String? = null, transform: (StudioScene) -> StudioScene) {
+        val current = _uiState.value.scene
+        val next = transform(current)
+        if (next != current) {
+            undoStack.addLast(current)
+            if (undoStack.size > 30) undoStack.removeFirst()
+            redoStack.clear()
+        }
+        _uiState.update {
+            it.copy(
+                scene = next,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                statusMessage = toast ?: it.statusMessage
+            )
+        }
+        scheduleAutoSave(next)
+    }
+
+    private fun scheduleAutoSave(scene: StudioScene) {
+        autoSaveJob?.cancel()
+        autoSaveJob = viewModelScope.launch {
+            delay(850)
+            repository.saveScene(scene)
+            repository.updateLocalScore(
+                projectTitle = scene.title,
+                keyframesCount = scene.keyframes.size,
+                bonesCount = scene.bones.size,
+                smartBoneCount = scene.smartBones.size
+            )
+            _uiState.update { it.copy(lastAutoSaveLabel = "Auto-saved locally") }
+        }
+    }
+
+    fun saveProjectNow() {
+        val scene = _uiState.value.scene
+        viewModelScope.launch {
+            repository.saveScene(scene)
+            repository.updateLocalScore(
+                projectTitle = scene.title,
+                keyframesCount = scene.keyframes.size,
+                bonesCount = scene.bones.size,
+                smartBoneCount = scene.smartBones.size
+            )
+            _uiState.update {
+                it.copy(
+                    lastAutoSaveLabel = "Saved on phone",
+                    statusMessage = "Saved '${scene.title}' locally"
+                )
+            }
+        }
+    }
+
+    fun undo() {
+        if (undoStack.isEmpty()) return
+        val current = _uiState.value.scene
+        val prev = undoStack.removeLast()
+        redoStack.addLast(current)
+        _uiState.update {
+            it.copy(
+                scene = prev,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                statusMessage = "Undo"
+            )
+        }
+        scheduleAutoSave(prev)
+    }
+
+    fun redo() {
+        if (redoStack.isEmpty()) return
+        val current = _uiState.value.scene
+        val next = redoStack.removeLast()
+        undoStack.addLast(current)
+        _uiState.update {
+            it.copy(
+                scene = next,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                statusMessage = "Redo"
+            )
+        }
+        scheduleAutoSave(next)
+    }
+
+    fun selectTool(tool: ToolType) {
+        _uiState.update { state ->
+            val openInspector = when (tool) {
+                ToolType.LAYERS -> true
+                ToolType.PARTICLES, ToolType.PHYSICS, ToolType.AUDIO, ToolType.SMART_BONE -> true
+                else -> state.inspectorOpen
+            }
+            val nextTab = when (tool) {
+                ToolType.LAYERS -> InspectorTab.LAYERS
+                ToolType.BONE, ToolType.PIN_BONE, ToolType.REPARENT_BONE, ToolType.BONE_STRENGTH, ToolType.SMART_BONE -> InspectorTab.BONES
+                ToolType.PHYSICS, ToolType.PARTICLES, ToolType.CAMERA, ToolType.SHAPES, ToolType.FILL -> InspectorTab.STYLES
+                ToolType.AUDIO -> InspectorTab.ACTIONS
+                else -> state.activeInspectorTab
+            }
+            state.copy(
+                activeTool = tool,
+                activeInspectorTab = nextTab,
+                inspectorOpen = openInspector
+            )
+        }
+    }
+
+    fun setInspectorTab(tab: InspectorTab) {
+        _uiState.update { it.copy(activeInspectorTab = tab, inspectorOpen = true) }
+    }
+
+    fun toggleInspector(force: Boolean? = null) {
+        _uiState.update { it.copy(inspectorOpen = force ?: !it.inspectorOpen) }
+    }
+
+    fun toggleTimeline() {
+        _uiState.update { it.copy(timelineExpanded = !it.timelineExpanded) }
+    }
+
+    fun openDialog(dialog: StudioDialog) {
+        _uiState.update { it.copy(activeDialog = dialog) }
+    }
+
+    fun closeDialog() {
+        _uiState.update { it.copy(activeDialog = StudioDialog.NONE, pendingTextPos = null) }
+    }
+
+    fun setLayerSearchQuery(q: String) {
+        _uiState.update { it.copy(layerSearchQuery = q) }
+    }
+
+    fun selectLayer(id: String) {
+        _uiState.update { it.copy(selectedLayerId = id) }
+    }
+
+    fun selectBone(id: String) {
+        _uiState.update { it.copy(selectedBoneId = id) }
+    }
+
+    // View & Stage Toggles
+    fun setStageTransform(zoom: Float, panX: Float, panY: Float) {
+        _uiState.update {
+            it.copy(
+                stageZoom = zoom.coerceIn(0.35f, 4.0f),
+                stagePanX = panX.coerceIn(-1200f, 1200f),
+                stagePanY = panY.coerceIn(-900f, 900f)
+            )
+        }
+    }
+
+    fun resetStageView() {
+        _uiState.update { it.copy(stageZoom = 1f, stagePanX = 0f, stagePanY = 0f) }
+    }
+
+    fun toggleGrid() = _uiState.update { it.copy(gridEnabled = !it.gridEnabled) }
+    fun toggleOnionSkin() = _uiState.update { it.copy(onionSkinEnabled = !it.onionSkinEnabled) }
+    fun toggleGuides() = _uiState.update { it.copy(guidesEnabled = !it.guidesEnabled) }
+    fun toggleSafeArea() = _uiState.update { it.copy(safeAreaEnabled = !it.safeAreaEnabled) }
+    fun toggleAutoKeyframe() = _uiState.update { it.copy(autoKeyframeEnabled = !it.autoKeyframeEnabled) }
+    fun toggleAutoParentBone() = _uiState.update { it.copy(autoParentBone = !it.autoParentBone) }
+
+    // Styles & Drawing options
+    fun setShapeKind(kind: ShapeKind) = _uiState.update { it.copy(selectedShapeKind = kind) }
+    fun setFillStyle(style: FillStyle) = _uiState.update { it.copy(activeFillStyle = style) }
+    fun setBooleanOp(op: BooleanOp) = _uiState.update { it.copy(activeBooleanOp = op) }
+    fun setStrokeColor(hex: Long) = _uiState.update { it.copy(strokeColorHex = hex) }
+    fun setFillColor(hex: Long) = _uiState.update { it.copy(fillColorHex = hex) }
+    fun setFillSecondaryColor(hex: Long) = _uiState.update { it.copy(fillSecondaryColorHex = hex) }
+    fun setStrokeWidth(w: Float) = _uiState.update { it.copy(strokeWidth = w.coerceIn(1f, 50f)) }
+    fun setSmoothness(s: Float) = _uiState.update { it.copy(smoothness = s.coerceIn(0f, 10f)) }
+    fun toggleLineCapRound() = _uiState.update { it.copy(lineCapRound = !it.lineCapRound) }
+
+    fun addVectorStroke(stroke: VectorStroke) {
+        val layerId = _uiState.value.selectedLayerId ?: return
+        val targetLayer = _uiState.value.scene.layers.firstOrNull { it.id == layerId }
+        if (targetLayer == null || targetLayer.locked || targetLayer.type != LayerType.VECTOR) {
+            // Auto-create or pick first unlocked vector layer
+            val unlocked = _uiState.value.scene.layers.firstOrNull { !it.locked && it.type == LayerType.VECTOR }
+            if (unlocked == null) {
+                val newLayer = StudioLayer(id = UUID.randomUUID().toString(), name = "Vector Layer", type = LayerType.VECTOR, strokes = listOf(stroke))
+                pushSceneUpdate("Created Vector Layer") { sc -> sc.copy(layers = sc.layers + newLayer) }
+                _uiState.update { it.copy(selectedLayerId = newLayer.id) }
+            } else {
+                pushSceneUpdate { sc ->
+                    sc.copy(layers = sc.layers.map { if (it.id == unlocked.id) it.copy(strokes = it.strokes + stroke) else it })
+                }
+                _uiState.update { it.copy(selectedLayerId = unlocked.id) }
+            }
+            return
+        }
+        pushSceneUpdate { sc ->
+            sc.copy(layers = sc.layers.map { if (it.id == layerId) it.copy(strokes = it.strokes + stroke) else it })
+        }
+    }
+
+    fun requestTextPlacement(x: Float, y: Float) {
+        _uiState.update { it.copy(pendingTextPos = x to y, activeDialog = StudioDialog.TEXT_TOOL) }
+    }
+
+    fun commitTextStroke(text: String) {
+        val pos = _uiState.value.pendingTextPos ?: (760f to 540f)
+        val st = _uiState.value
+        addVectorStroke(
+            VectorStroke(
+                id = UUID.randomUUID().toString(),
+                shapeKind = ShapeKind.TEXT,
+                points = listOf(VectorPoint(pos.first, pos.second)),
+                strokeColorHex = st.strokeColorHex,
+                fillColorHex = st.fillColorHex,
+                strokeWidth = st.strokeWidth,
+                textContent = text
+            )
+        )
+        closeDialog()
+    }
+
+    fun eraseNearPoint(stageX: Float, stageY: Float) {
+        val layerId = _uiState.value.selectedLayerId ?: return
+        val layer = _uiState.value.scene.layers.firstOrNull { it.id == layerId } ?: return
+        if (layer.locked) return
+        val remaining = layer.strokes.filterNot { stroke ->
+            stroke.points.any { hypot(it.x - stageX, it.y - stageY) < 42f }
+        }
+        if (remaining.size != layer.strokes.size) {
+            pushSceneUpdate("Erased stroke") { sc ->
+                sc.copy(layers = sc.layers.map { if (it.id == layerId) it.copy(strokes = remaining) else it })
+            }
+        }
+    }
+
+    fun addPointNearStroke(stageX: Float, stageY: Float) {
+        val layerId = _uiState.value.selectedLayerId ?: return
+        val layer = _uiState.value.scene.layers.firstOrNull { it.id == layerId } ?: return
+        if (layer.locked || layer.strokes.isEmpty()) return
+        val last = layer.strokes.last()
+        val updated = last.copy(points = last.points + VectorPoint(stageX, stageY, curvature = 0.6f))
+        pushSceneUpdate("Added vector point") { sc ->
+            sc.copy(layers = sc.layers.map {
+                if (it.id == layerId) it.copy(strokes = it.strokes.dropLast(1) + updated) else it
+            })
+        }
+    }
+
+    fun nudgeNearestPoint(stageX: Float, stageY: Float, dx: Float, dy: Float) {
+        val layerId = _uiState.value.selectedLayerId ?: return
+        val layer = _uiState.value.scene.layers.firstOrNull { it.id == layerId } ?: return
+        if (layer.locked) return
+        var moved = false
+        val newStrokes = layer.strokes.map { stroke ->
+            var bestIdx = -1
+            var bestDist = 75f
+            stroke.points.forEachIndexed { idx, pt ->
+                val d = hypot(pt.x - stageX, pt.y - stageY)
+                if (d < bestDist) {
+                    bestDist = d
+                    bestIdx = idx
+                }
+            }
+            if (bestIdx >= 0 && !moved) {
+                moved = true
+                val pts = stroke.points.toMutableList()
+                val old = pts[bestIdx]
+                pts[bestIdx] = old.copy(x = old.x + dx, y = old.y + dy)
+                stroke.copy(points = pts)
+            } else stroke
+        }
+        if (moved) {
+            pushSceneUpdate { sc ->
+                sc.copy(layers = sc.layers.map { if (it.id == layerId) it.copy(strokes = newStrokes) else it })
+            }
+        }
+    }
+
+    fun applyFillNearPoint(stageX: Float, stageY: Float) {
+        val layerId = _uiState.value.selectedLayerId ?: return
+        val st = _uiState.value
+        val layer = st.scene.layers.firstOrNull { it.id == layerId } ?: return
+        if (layer.locked) return
+        val updated = layer.strokes.map { stroke ->
+            if (stroke.points.any { hypot(it.x - stageX, it.y - stageY) < 120f }) {
+                stroke.copy(
+                    fillColorHex = st.fillColorHex,
+                    fillSecondaryColorHex = st.fillSecondaryColorHex,
+                    fillStyle = st.activeFillStyle,
+                    closed = true
+                )
+            } else stroke
+        }
+        pushSceneUpdate("Applied fill") { sc ->
+            sc.copy(layers = sc.layers.map { if (it.id == layerId) it.copy(strokes = updated) else it })
+        }
+    }
+
+    fun pickColorNearPoint(stageX: Float, stageY: Float) {
+        val strokes = _uiState.value.scene.layers.flatMap { it.strokes }
+        val hit = strokes.firstOrNull { s -> s.points.any { hypot(it.x - stageX, it.y - stageY) < 110f } }
+        if (hit != null) {
+            _uiState.update {
+                it.copy(
+                    fillColorHex = hit.fillColorHex,
+                    strokeColorHex = hit.strokeColorHex,
+                    statusMessage = "Eyedropper picked color"
+                )
+            }
+        }
+    }
+
+    // Layer Operations
+    fun addLayer(type: LayerType, imageUri: Uri? = null) {
+        val count = _uiState.value.scene.layers.size + 1
+        val newLayer = when (type) {
+            LayerType.VECTOR -> StudioLayer(id = UUID.randomUUID().toString(), name = "Vector $count", type = LayerType.VECTOR)
+            LayerType.IMAGE -> StudioLayer(
+                id = UUID.randomUUID().toString(),
+                name = "Image $count",
+                type = LayerType.IMAGE,
+                imageUriString = imageUri?.toString(),
+                smartWarpEnabled = false
+            )
+            LayerType.BONE -> StudioLayer(id = UUID.randomUUID().toString(), name = "Bone Rig $count", type = LayerType.BONE)
+            LayerType.GROUP -> StudioLayer(id = UUID.randomUUID().toString(), name = "Group $count", type = LayerType.GROUP, expanded = true)
+            LayerType.SWITCH -> StudioLayer(
+                id = UUID.randomUUID().toString(),
+                name = "Switch Mouth/Hand $count",
+                type = LayerType.SWITCH,
+                switchOptions = listOf("Hand_Open", "Hand_Closed", "Mouth_A", "Mouth_O"),
+                activeSwitchOption = "Hand_Open"
+            )
+            LayerType.PARTICLE -> StudioLayer(
+                id = UUID.randomUUID().toString(),
+                name = "Particles $count",
+                type = LayerType.PARTICLE,
+                particleConfig = ParticleConfig()
+            )
+        }
+        pushSceneUpdate("Added ${newLayer.name}") { sc ->
+            sc.copy(layers = sc.layers + newLayer)
+        }
+        _uiState.update { it.copy(selectedLayerId = newLayer.id) }
+    }
+
+    fun toggleLayerVisibility(id: String) {
+        pushSceneUpdate { sc ->
+            sc.copy(layers = sc.layers.map { if (it.id == id) it.copy(visible = !it.visible) else it })
+        }
+    }
+
+    fun toggleLayerLock(id: String) {
+        pushSceneUpdate { sc ->
+            sc.copy(layers = sc.layers.map { if (it.id == id) it.copy(locked = !it.locked) else it })
+        }
+    }
+
+    fun toggleGroupExpanded(id: String) {
+        pushSceneUpdate { sc ->
+            sc.copy(layers = sc.layers.map { if (it.id == id) it.copy(expanded = !it.expanded) else it })
+        }
+    }
+
+    fun setLayerOpacity(id: String, opacity: Float) {
+        val clamped = opacity.coerceIn(0f, 1f)
+        pushSceneUpdate { sc ->
+            val layers = sc.layers.map { if (it.id == id) it.copy(opacity = clamped) else it }
+            val kfs = if (_uiState.value.autoKeyframeEnabled) {
+                upsertKeyframe(sc.keyframes, _uiState.value.currentFrame, TrackKind.LAYER, id) {
+                    it.copy(opacity = clamped)
+                }
+            } else sc.keyframes
+            sc.copy(layers = layers, keyframes = kfs)
+        }
+    }
+
+    fun setLayerZDepth(id: String, z: Float) {
+        pushSceneUpdate { sc ->
+            sc.copy(layers = sc.layers.map { if (it.id == id) it.copy(zDepth = z.coerceIn(-5f, 5f)) else it })
+        }
+    }
+
+    fun moveLayerUp(id: String) {
+        val list = _uiState.value.scene.layers.toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (idx > 0) {
+            val item = list.removeAt(idx)
+            list.add(idx - 1, item)
+            pushSceneUpdate { it.copy(layers = list) }
+        }
+    }
+
+    fun moveLayerDown(id: String) {
+        val list = _uiState.value.scene.layers.toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (idx in 0 until list.lastIndex) {
+            val item = list.removeAt(idx)
+            list.add(idx + 1, item)
+            pushSceneUpdate { it.copy(layers = list) }
+        }
+    }
+
+    fun duplicateLayer(id: String) {
+        val src = _uiState.value.scene.layers.firstOrNull { it.id == id } ?: return
+        val copy = src.copy(
+            id = UUID.randomUUID().toString(),
+            name = "${src.name} Copy",
+            translateX = src.translateX + 28f,
+            translateY = src.translateY + 18f
+        )
+        pushSceneUpdate("Duplicated ${src.name}") { sc -> sc.copy(layers = sc.layers + copy) }
+        _uiState.update { it.copy(selectedLayerId = copy.id) }
+    }
+
+    fun deleteLayer(id: String) {
+        if (_uiState.value.scene.layers.size <= 1) return
+        pushSceneUpdate("Deleted layer") { sc ->
+            sc.copy(layers = sc.layers.filterNot { it.id == id })
+        }
+        val remaining = _uiState.value.scene.layers.firstOrNull()?.id
+        _uiState.update { it.copy(selectedLayerId = remaining) }
+    }
+
+    fun groupSelectedLayer() {
+        val selId = _uiState.value.selectedLayerId ?: return
+        val group = StudioLayer(
+            id = UUID.randomUUID().toString(),
+            name = "Group Folder",
+            type = LayerType.GROUP,
+            expanded = true
+        )
+        pushSceneUpdate("Grouped into Group Folder") { sc ->
+            val updated = sc.layers.map { if (it.id == selId) it.copy(parentGroupId = group.id) else it }
+            sc.copy(layers = listOf(group) + updated)
+        }
+    }
+
+    // Switch Layer
+    fun setSwitchOption(layerId: String, option: String) {
+        val frame = _uiState.value.currentFrame
+        pushSceneUpdate("Switched to $option") { sc ->
+            val layers = sc.layers.map { if (it.id == layerId) it.copy(activeSwitchOption = option) else it }
+            val kfs = upsertKeyframe(sc.keyframes, frame, TrackKind.SWITCH, layerId, EasingType.HOLD) {
+                it.copy(switchValue = option)
+            }
+            sc.copy(layers = layers, keyframes = kfs)
+        }
+    }
+
+    fun addSwitchSubOption(layerId: String, optionName: String) {
+        if (optionName.isBlank()) return
+        pushSceneUpdate("Added switch option $optionName") { sc ->
+            sc.copy(layers = sc.layers.map {
+                if (it.id == layerId && !it.switchOptions.contains(optionName)) {
+                    it.copy(switchOptions = it.switchOptions + optionName, activeSwitchOption = optionName)
+                } else it
+            })
+        }
+    }
+
+    // Smart Warp 8x8
+    fun toggleSmartWarp(layerId: String) {
+        val frame = _uiState.value.currentFrame
+        pushSceneUpdate("Toggled 8x8 Smart Warp") { sc ->
+            val layers = sc.layers.map {
+                if (it.id == layerId) it.copy(smartWarpEnabled = !it.smartWarpEnabled) else it
+            }
+            val kfs = upsertKeyframe(sc.keyframes, frame, TrackKind.LAYER, layerId) {
+                it.copy(warpActive = true)
+            }
+            sc.copy(layers = layers, keyframes = kfs)
+        }
+    }
+
+    fun updateSmartWarpVertex(layerId: String, row: Int, col: Int, dx: Float, dy: Float) {
+        val frame = _uiState.value.currentFrame
+        pushSceneUpdate { sc ->
+            val layers = sc.layers.map { l ->
+                if (l.id != layerId) l else {
+                    val filtered = l.meshOffsets.filterNot { it.row == row && it.col == col }
+                    l.copy(meshOffsets = filtered + MeshVertexOffset(row, col, dx, dy))
+                }
+            }
+            val kfs = if (_uiState.value.autoKeyframeEnabled) {
+                upsertKeyframe(sc.keyframes, frame, TrackKind.LAYER, layerId) { it.copy(warpActive = true) }
+            } else sc.keyframes
+            sc.copy(layers = layers, keyframes = kfs)
+        }
+    }
+
+    fun resetSmartWarp(layerId: String) {
+        pushSceneUpdate("Reset 8x8 Smart Warp mesh") { sc ->
+            sc.copy(layers = sc.layers.map { if (it.id == layerId) it.copy(meshOffsets = emptyList()) else it })
+        }
+    }
+
+    // Bones, Constraints & Smart Bones
+    fun addBone(startX: Float, startY: Float, endX: Float, endY: Float, isPin: Boolean = false) {
+        val length = if (isPin) 32f else hypot(endX - startX, endY - startY).coerceIn(45f, 360f)
+        val angleDeg = Math.toDegrees(atan2((endY - startY).toDouble(), (endX - startX).toDouble())).toFloat()
+        val parentId = if (_uiState.value.autoParentBone) _uiState.value.selectedBoneId else null
+        val idx = _uiState.value.scene.bones.size + 1
+        val bone = BoneItem(
+            id = UUID.randomUUID().toString(),
+            name = if (isPin) "Pin_$idx" else "Bone_$idx",
+            parentId = parentId,
+            startX = startX,
+            startY = startY,
+            length = length,
+            angleDeg = angleDeg,
+            isPin = isPin
+        )
+        pushSceneUpdate("Added ${bone.name}") { sc -> sc.copy(bones = sc.bones + bone) }
+        _uiState.update { it.copy(selectedBoneId = bone.id) }
+    }
+
+    fun createPinBone() {
+        addBone(960f, 540f, 960f, 540f, isPin = true)
+    }
+
+    fun rotateBone(boneId: String, newAngleDeg: Float) {
+        val frame = _uiState.value.currentFrame
+        pushSceneUpdate { sc ->
+            val bones = sc.bones.map { b ->
+                if (b.id != boneId) b else {
+                    val clamped = if (b.constraintEnabled) {
+                        newAngleDeg.coerceIn(b.minAngleDeg, b.maxAngleDeg)
+                    } else newAngleDeg
+                    b.copy(angleDeg = clamped)
+                }
+            }
+            val updatedBone = bones.firstOrNull { it.id == boneId }
+            val kfs = if (_uiState.value.autoKeyframeEnabled && updatedBone != null) {
+                upsertKeyframe(sc.keyframes, frame, TrackKind.BONE, boneId) {
+                    it.copy(angleDeg = updatedBone.angleDeg)
+                }
+            } else sc.keyframes
+            sc.copy(bones = bones, keyframes = kfs)
+        }
+    }
+
+    fun setBoneStrength(boneId: String, strength: Float) {
+        pushSceneUpdate { sc ->
+            sc.copy(bones = sc.bones.map { if (it.id == boneId) it.copy(strength = strength.coerceIn(0.2f, 3.0f)) else it })
+        }
+    }
+
+    fun updateBoneConstraint(boneId: String, enabled: Boolean, minDeg: Float, maxDeg: Float) {
+        pushSceneUpdate("Updated Bone Constraints") { sc ->
+            sc.copy(bones = sc.bones.map { b ->
+                if (b.id != boneId) b else {
+                    val safeMin = minOf(minDeg, maxDeg)
+                    val safeMax = maxOf(minDeg, maxDeg)
+                    val clampedAngle = if (enabled) b.angleDeg.coerceIn(safeMin, safeMax) else b.angleDeg
+                    b.copy(constraintEnabled = enabled, minAngleDeg = safeMin, maxAngleDeg = safeMax, angleDeg = clampedAngle)
+                }
+            })
+        }
+    }
+
+    fun reparentBone(boneId: String, newParentId: String?) {
+        if (boneId == newParentId) return
+        pushSceneUpdate("Reparented bone") { sc ->
+            sc.copy(bones = sc.bones.map { if (it.id == boneId) it.copy(parentId = newParentId) else it })
+        }
+    }
+
+    fun bindSelectedLayerToBone() {
+        val boneId = _uiState.value.selectedBoneId ?: return
+        val layerId = _uiState.value.selectedLayerId ?: return
+        pushSceneUpdate("Bound layer to bone") { sc ->
+            sc.copy(bones = sc.bones.map { if (it.id == boneId) it.copy(boundLayerId = layerId) else it })
+        }
+    }
+
+    fun unbindBone(boneId: String) {
+        pushSceneUpdate("Unbound layer from bone") { sc ->
+            sc.copy(bones = sc.bones.map { if (it.id == boneId) it.copy(boundLayerId = null) else it })
+        }
+    }
+
+    fun createSmartBoneAction(name: String, minDeg: Float, maxDeg: Float) {
+        val boneId = _uiState.value.selectedBoneId ?: _uiState.value.scene.bones.firstOrNull()?.id ?: return
+        val sb = SmartBoneAction(
+            id = UUID.randomUUID().toString(),
+            name = name.ifBlank { "Smart Action" },
+            boneId = boneId,
+            minAngleDeg = minDeg,
+            maxAngleDeg = maxDeg,
+            currentValue = 0.5f,
+            targetDescription = "Point movement + Layer visibility + Mouth shape"
+        )
+        pushSceneUpdate("Created Smart Bone '${sb.name}'") { sc ->
+            sc.copy(smartBones = sc.smartBones + sb)
+        }
+        closeDialog()
+    }
+
+    fun dialSmartBone(smartBoneId: String, progress: Float) {
+        val p = progress.coerceIn(0f, 1f)
+        val sb = _uiState.value.scene.smartBones.firstOrNull { it.id == smartBoneId } ?: return
+        val angle = sb.minAngleDeg + (sb.maxAngleDeg - sb.minAngleDeg) * p
+        val frame = _uiState.value.currentFrame
+        pushSceneUpdate { sc ->
+            val sbs = sc.smartBones.map { if (it.id == smartBoneId) it.copy(currentValue = p) else it }
+            val bones = sc.bones.map { if (it.id == sb.boneId) it.copy(angleDeg = angle) else it }
+            val kfs = if (_uiState.value.autoKeyframeEnabled) {
+                upsertKeyframe(sc.keyframes, frame, TrackKind.BONE, sb.boneId) { it.copy(angleDeg = angle) }
+            } else sc.keyframes
+            sc.copy(smartBones = sbs, bones = bones, keyframes = kfs)
+        }
+    }
+
+    // Physics
+    fun updatePhysics(
+        enabled: Boolean? = null,
+        gravity: Float? = null,
+        wind: Float? = null,
+        bounce: Float? = null,
+        friction: Float? = null,
+        hasPin: Boolean? = null,
+        pinX: Float? = null,
+        pinY: Float? = null
+    ) {
+        pushSceneUpdate { sc ->
+            val p = sc.physics
+            sc.copy(
+                physics = p.copy(
+                    enabled = enabled ?: p.enabled,
+                    gravity = gravity ?: p.gravity,
+                    wind = wind ?: p.wind,
+                    bounce = bounce ?: p.bounce,
+                    friction = friction ?: p.friction,
+                    hasPin = hasPin ?: p.hasPin,
+                    pinX = pinX ?: p.pinX,
+                    pinY = pinY ?: p.pinY
+                )
+            )
+        }
+    }
+
+    fun toggleLayerDynamicPhysics(layerId: String) {
+        pushSceneUpdate("Toggled Dynamic Physics on layer") { sc ->
+            sc.copy(
+                physics = sc.physics.copy(enabled = true),
+                layers = sc.layers.map { if (it.id == layerId) it.copy(dynamicPhysics = !it.dynamicPhysics) else it }
+            )
+        }
+    }
+
+    // Particles
+    fun updateSelectedParticleConfig(transform: (ParticleConfig) -> ParticleConfig) {
+        val sel = _uiState.value.scene.layers.firstOrNull { it.id == _uiState.value.selectedLayerId && it.type == LayerType.PARTICLE }
+            ?: _uiState.value.scene.layers.firstOrNull { it.type == LayerType.PARTICLE }
+        if (sel == null) {
+            val newParticle = StudioLayer(
+                id = UUID.randomUUID().toString(),
+                name = "Particles FX",
+                type = LayerType.PARTICLE,
+                particleConfig = transform(ParticleConfig())
+            )
+            pushSceneUpdate("Created Particle Layer") { sc -> sc.copy(layers = sc.layers + newParticle) }
+            _uiState.update { it.copy(selectedLayerId = newParticle.id) }
+            return
+        }
+        pushSceneUpdate { sc ->
+            sc.copy(layers = sc.layers.map {
+                if (it.id == sel.id) it.copy(visible = true, particleConfig = transform(it.particleConfig)) else it
+            })
+        }
+    }
+
+    fun selectParticlePreset(preset: ParticlePreset) {
+        updateSelectedParticleConfig { it.copy(preset = preset, colorHex = preset.defaultColorHex) }
+    }
+
+    // 3D Camera
+    fun updateCamera(transform: (CameraState) -> CameraState) {
+        val frame = _uiState.value.currentFrame
+        pushSceneUpdate { sc ->
+            val nextCam = transform(sc.camera)
+            val kfs = if (_uiState.value.autoKeyframeEnabled) {
+                upsertKeyframe(sc.keyframes, frame, TrackKind.CAMERA, "camera") {
+                    it.copy(
+                        cameraPanX = nextCam.panX,
+                        cameraPanY = nextCam.panY,
+                        cameraZoom = nextCam.zoom,
+                        cameraOrbit = nextCam.orbitYaw,
+                        cameraRoll = nextCam.rollDeg
+                    )
+                }
+            } else sc.keyframes
+            sc.copy(camera = nextCam, keyframes = kfs)
+        }
+    }
+
+    fun addCameraKeyframe() {
+        val frame = _uiState.value.currentFrame
+        val cam = _uiState.value.scene.camera
+        pushSceneUpdate("Keyframed 3D Camera at Frame $frame") { sc ->
+            val kfs = upsertKeyframe(sc.keyframes, frame, TrackKind.CAMERA, "camera") {
+                it.copy(
+                    cameraPanX = cam.panX,
+                    cameraPanY = cam.panY,
+                    cameraZoom = cam.zoom,
+                    cameraOrbit = cam.orbitYaw,
+                    cameraRoll = cam.rollDeg
+                )
+            }
+            sc.copy(keyframes = kfs)
+        }
+    }
+
+    // Actions
+    fun addCustomAction(name: String, durationFrames: Int = 24) {
+        val action = StudioAction(UUID.randomUUID().toString(), name.ifBlank { "Custom Action" }, durationFrames, true, "CUSTOM")
+        pushSceneUpdate("Added Action '${action.name}'") { sc -> sc.copy(actions = sc.actions + action) }
+        closeDialog()
+    }
+
+    fun playAction(action: StudioAction) {
+        _uiState.update { it.copy(playingActionId = action.id, statusMessage = "Playing Action: ${action.name}") }
+        if (!_uiState.value.isPlaying) togglePlayPause()
+    }
+
+    fun stopAction() {
+        _uiState.update { it.copy(playingActionId = null, isPlaying = false) }
+        playbackJob?.cancel()
+    }
+
+    // Offline Audio & Papagayo Lip Sync
+    fun playAndAddOfflineSfx(sfx: OfflineSfx) {
+        val startFrame = _uiState.value.currentFrame
+        viewModelScope.launch {
+            OfflineAudioEngine.playSfx(sfx)
+            val clip = OfflineAudioEngine.buildClipForSfx(sfx, startFrame)
+            pushSceneUpdate("Added offline SFX: ${sfx.label} at F$startFrame") { sc ->
+                sc.copy(audioClips = sc.audioClips + clip)
+            }
+        }
+    }
+
+    fun recordMicAndLipSync() {
+        if (_uiState.value.isRecordingMic) return
+        _uiState.update { it.copy(isRecordingMic = true, statusMessage = "Recording mic offline...") }
+        viewModelScope.launch {
+            val (clip, segments) = OfflineAudioEngine.recordMicSnippet(2000)
+            applyAudioAndLipSync(clip, segments, "Recorded Mic + Auto Lip Sync ready!")
+            _uiState.update { it.copy(isRecordingMic = false) }
+        }
+    }
+
+    fun importAudioAndLipSync(context: Context, uri: Uri, label: String) {
+        viewModelScope.launch {
+            val (clip, segments) = OfflineAudioEngine.importAudioFromUri(context, uri, label)
+            applyAudioAndLipSync(clip, segments, "Imported audio + Auto Lip Sync generated!")
+        }
+    }
+
+    fun runAutoLipSync() {
+        val latestClip = _uiState.value.scene.audioClips.lastOrNull()
+        val segments = OfflineAudioEngine.generateLipSyncFromWaveform(
+            waveform = latestClip?.waveform ?: emptyList(),
+            startFrame = latestClip?.startFrame ?: 0,
+            durationFrames = latestClip?.durationFrames ?: 48
+        )
+        applyAudioAndLipSync(null, segments, "Generated Papagayo Lip Sync Switch Layer (A,E,I,O,U,M,Rest,L,F,W)!")
+    }
+
+    private fun applyAudioAndLipSync(
+        newClip: AudioClip?,
+        segments: List<com.example.model.LipSyncSegment>,
+        toast: String
+    ) {
+        pushSceneUpdate(toast) { sc ->
+            val existingMouth = sc.layers.firstOrNull { it.name.contains("mouth", true) && it.type == LayerType.SWITCH }
+            val mouthLayer = existingMouth ?: StudioLayer(
+                id = "layer_mouth_sw",
+                name = "Mouth Switch (LipSync)",
+                type = LayerType.SWITCH,
+                switchOptions = com.example.model.Phoneme.entries.map { it.code },
+                activeSwitchOption = "Rest"
+            )
+            val updatedLayers = if (existingMouth == null) sc.layers + mouthLayer else sc.layers
+            var kfs = sc.keyframes.filterNot { it.trackKind == TrackKind.SWITCH && it.targetId == mouthLayer.id }
+            segments.forEach { seg ->
+                kfs = kfs + Keyframe(
+                    id = UUID.randomUUID().toString(),
+                    frame = seg.frame.coerceIn(0, sc.totalFrames),
+                    trackKind = TrackKind.SWITCH,
+                    targetId = mouthLayer.id,
+                    easing = EasingType.HOLD,
+                    switchValue = seg.phoneme.code
+                )
+            }
+            sc.copy(
+                layers = updatedLayers,
+                audioClips = if (newClip != null) sc.audioClips + newClip else sc.audioClips,
+                lipSyncSegments = segments,
+                keyframes = kfs
+            )
+        }
+    }
+
+    // Timeline & Keyframe Editing
+    fun setCurrentFrame(frame: Int) {
+        val maxF = _uiState.value.scene.totalFrames
+        _uiState.update { it.copy(currentFrame = frame.coerceIn(0, maxF)) }
+    }
+
+    fun firstFrame() = setCurrentFrame(0)
+    fun lastFrame() = setCurrentFrame(_uiState.value.scene.totalFrames)
+
+    fun prevKey() {
+        val cur = _uiState.value.currentFrame
+        val prev = _uiState.value.scene.keyframes.map { it.frame }.filter { it < cur }.maxOrNull() ?: 0
+        setCurrentFrame(prev)
+    }
+
+    fun nextKey() {
+        val cur = _uiState.value.currentFrame
+        val maxF = _uiState.value.scene.totalFrames
+        val next = _uiState.value.scene.keyframes.map { it.frame }.filter { it > cur }.minOrNull() ?: maxF
+        setCurrentFrame(next)
+    }
+
+    fun toggleLoop() = _uiState.update { it.copy(isLooping = !it.isLooping) }
+
+    fun cyclePlaybackSpeed() {
+        _uiState.update {
+            val next = when (it.playbackSpeed) {
+                0.5f -> 1f
+                1f -> 2f
+                else -> 0.5f
+            }
+            it.copy(playbackSpeed = next)
+        }
+    }
+
+    fun togglePlayPause() {
+        val nextPlaying = !_uiState.value.isPlaying
+        _uiState.update { it.copy(isPlaying = nextPlaying) }
+        playbackJob?.cancel()
+        if (nextPlaying) {
+            playbackJob = viewModelScope.launch {
+                while (_uiState.value.isPlaying) {
+                    val state = _uiState.value
+                    val fps = state.scene.fps.coerceAtLeast(12)
+                    val delayMs = ((1000f / fps) / state.playbackSpeed).toLong().coerceAtLeast(16L)
+                    delay(delayMs)
+                    val cur = _uiState.value.currentFrame
+                    val total = _uiState.value.scene.totalFrames
+                    if (cur >= total) {
+                        if (_uiState.value.isLooping) {
+                            _uiState.update { it.copy(currentFrame = 0, physicsTick = it.physicsTick + 1) }
+                        } else {
+                            _uiState.update { it.copy(isPlaying = false, playingActionId = null) }
+                        }
+                    } else {
+                        _uiState.update { it.copy(currentFrame = cur + 1, physicsTick = it.physicsTick + 1) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun selectKeyframe(id: String?) {
+        _uiState.update { it.copy(selectedKeyframeId = id) }
+    }
+
+    fun copySelectedKeyframe() {
+        val id = _uiState.value.selectedKeyframeId ?: return
+        val kf = _uiState.value.scene.keyframes.firstOrNull { it.id == id } ?: return
+        _uiState.update { it.copy(copiedKeyframe = kf, statusMessage = "Copied keyframe at F${kf.frame}") }
+    }
+
+    fun pasteKeyframeAtCurrentFrame() {
+        val copied = _uiState.value.copiedKeyframe ?: return
+        val frame = _uiState.value.currentFrame
+        val pasted = copied.copy(id = UUID.randomUUID().toString(), frame = frame)
+        pushSceneUpdate("Pasted keyframe at F$frame") { sc ->
+            val filtered = sc.keyframes.filterNot { it.frame == frame && it.trackKind == pasted.trackKind && it.targetId == pasted.targetId }
+            sc.copy(keyframes = filtered + pasted)
+        }
+    }
+
+    fun deleteKeyframe(id: String) {
+        pushSceneUpdate("Deleted keyframe") { sc ->
+            sc.copy(keyframes = sc.keyframes.filterNot { it.id == id })
+        }
+        _uiState.update { it.copy(selectedKeyframeId = null) }
+    }
+
+    fun setKeyframeEasing(id: String, easing: EasingType) {
+        pushSceneUpdate("Easing set to ${easing.label}") { sc ->
+            sc.copy(keyframes = sc.keyframes.map { if (it.id == id) it.copy(easing = easing) else it })
+        }
+    }
+
+    fun addManualKeyframeAtCurrentFrame() {
+        val st = _uiState.value
+        val frame = st.currentFrame
+        val bone = st.scene.bones.firstOrNull { it.id == st.selectedBoneId }
+        val layer = st.scene.layers.firstOrNull { it.id == st.selectedLayerId }
+        pushSceneUpdate("Keyframed F$frame") { sc ->
+            var kfs = sc.keyframes
+            if (bone != null) {
+                kfs = upsertKeyframe(kfs, frame, TrackKind.BONE, bone.id) { it.copy(angleDeg = bone.angleDeg) }
+            }
+            if (layer != null) {
+                kfs = upsertKeyframe(kfs, frame, TrackKind.LAYER, layer.id) { it.copy(opacity = layer.opacity, posX = layer.translateX, posY = layer.translateY) }
+            }
+            sc.copy(keyframes = kfs)
+        }
+    }
+
+    private fun upsertKeyframe(
+        list: List<Keyframe>,
+        frame: Int,
+        track: TrackKind,
+        targetId: String,
+        defaultEasing: EasingType = EasingType.EASE_IN_OUT,
+        update: (Keyframe) -> Keyframe
+    ): List<Keyframe> {
+        val idx = list.indexOfFirst { it.frame == frame && it.trackKind == track && it.targetId == targetId }
+        return if (idx >= 0) {
+            list.toMutableList().apply { this[idx] = update(this[idx]) }
+        } else {
+            val base = Keyframe(
+                id = UUID.randomUUID().toString(),
+                frame = frame,
+                trackKind = track,
+                targetId = targetId,
+                easing = defaultEasing
+            )
+            list + update(base)
+        }
+    }
+
+    // Projects & Export
+    fun createNewProject(templateId: String, title: String) {
+        val next = SceneSerializer.createStarterScene(templateId, title)
+        undoStack.clear()
+        redoStack.clear()
+        _uiState.update {
+            it.copy(
+                scene = next,
+                currentFrame = 0,
+                selectedLayerId = next.layers.firstOrNull()?.id,
+                selectedBoneId = next.bones.firstOrNull()?.id,
+                activeDialog = StudioDialog.NONE,
+                statusMessage = "Created '$title' offline"
+            )
+        }
+        viewModelScope.launch { repository.saveScene(next) }
+    }
+
+    fun loadProject(id: String) {
+        viewModelScope.launch {
+            val loaded = repository.loadSceneById(id) ?: return@launch
+            undoStack.clear()
+            redoStack.clear()
+            _uiState.update {
+                it.copy(
+                    scene = loaded,
+                    currentFrame = 0,
+                    selectedLayerId = loaded.layers.firstOrNull()?.id,
+                    selectedBoneId = loaded.bones.firstOrNull()?.id,
+                    activeDialog = StudioDialog.NONE,
+                    statusMessage = "Loaded '${loaded.title}'"
+                )
+            }
+        }
+    }
+
+    fun deleteProject(id: String) {
+        viewModelScope.launch {
+            repository.deleteProject(id)
+            _uiState.update { it.copy(statusMessage = "Deleted local project") }
+        }
+    }
+
+    fun renameCurrentProject(newTitle: String) {
+        if (newTitle.isBlank()) return
+        pushSceneUpdate("Renamed project") { sc -> sc.copy(title = newTitle.take(60)) }
+    }
+
+    fun exportProjectOffline(context: Context, config: ExportConfig, uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(exportProgress = 0.02f) }
+            val result = OfflineExportEngine.exportToUri(
+                context = context,
+                scene = _uiState.value.scene,
+                config = config,
+                targetUri = uri
+            ) { progress ->
+                _uiState.update { it.copy(exportProgress = progress) }
+            }
+            val msg = result.fold(
+                onSuccess = {
+                    val sc = _uiState.value.scene
+                    repository.updateLocalScore(
+                        projectTitle = sc.title,
+                        keyframesCount = sc.keyframes.size,
+                        bonesCount = sc.bones.size,
+                        smartBoneCount = sc.smartBones.size,
+                        incrementExport = true
+                    )
+                    it
+                },
+                onFailure = { "Export error: ${it.localizedMessage ?: "Unsupported codec"}" }
+            )
+            _uiState.update {
+                it.copy(
+                    exportProgress = null,
+                    activeDialog = StudioDialog.NONE,
+                    statusMessage = msg
+                )
+            }
+        }
+    }
+}

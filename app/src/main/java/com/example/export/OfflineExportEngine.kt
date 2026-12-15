@@ -1,0 +1,591 @@
+package com.example.export
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Shader
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.net.Uri
+import com.example.engine.EvaluatedScene
+import com.example.engine.SceneEvaluator
+import com.example.model.BooleanOp
+import com.example.model.FillStyle
+import com.example.model.LayerType
+import com.example.model.ParticlePreset
+import com.example.model.SceneSerializer
+import com.example.model.ShapeKind
+import com.example.model.StudioLayer
+import com.example.model.StudioScene
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.OutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+enum class ExportFormat(val label: String, val extension: String, val mimeType: String) {
+    MP4("MP4 Video", "mp4", "video/mp4"),
+    GIF("Animated GIF", "gif", "image/gif"),
+    PNG_SEQUENCE("PNG Sequence (ZIP)", "zip", "application/zip"),
+    SPRITE_SHEET("Sprite Sheet (PNG)", "png", "image/png"),
+    TOONZITY_FILE("Toonzity File", "toonzity", "application/json")
+}
+
+enum class ExportResolution(val label: String, val width: Int, val height: Int) {
+    HD_720P("720p (1280x720)", 1280, 720),
+    FHD_1080P("1080p (1920x1080)", 1920, 1080),
+    UHD_4K("4K (3840x2160)", 3840, 2160)
+}
+
+data class ExportConfig(
+    val format: ExportFormat = ExportFormat.MP4,
+    val resolution: ExportResolution = ExportResolution.FHD_1080P,
+    val fps: Int = 24,
+    val qualityPercent: Int = 90,
+    val transparentBackground: Boolean = false
+)
+
+object OfflineExportEngine {
+
+    suspend fun exportToUri(
+        context: Context,
+        scene: StudioScene,
+        config: ExportConfig,
+        targetUri: Uri,
+        onProgress: (Float) -> Unit
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            if (config.format == ExportFormat.TOONZITY_FILE) {
+                val json = SceneSerializer.toJson(scene)
+                context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                } ?: error("Cannot open output stream")
+                onProgress(1f)
+                return@withContext Result.success("Exported ${scene.title}.toonzity offline!")
+            }
+
+            if (config.format == ExportFormat.MP4) {
+                val tempFile = File(context.cacheDir, "toonzity_export_${System.currentTimeMillis()}.mp4")
+                encodeMp4Offline(scene, config, tempFile, onProgress)
+                context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                    tempFile.inputStream().use { input -> input.copyTo(out) }
+                } ?: error("Cannot open output stream")
+                tempFile.delete()
+                return@withContext Result.success("Exported MP4 offline (${config.resolution.label}, ${config.fps}fps, No Watermark)!")
+            }
+
+            context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                when (config.format) {
+                    ExportFormat.GIF -> encodeGifOffline(scene, config, out, onProgress)
+                    ExportFormat.PNG_SEQUENCE -> encodePngZipOffline(scene, config, out, onProgress)
+                    ExportFormat.SPRITE_SHEET -> encodeSpriteSheetOffline(scene, config, out, onProgress)
+                    else -> Unit
+                }
+            } ?: error("Cannot open output stream")
+
+            Result.success("Exported ${config.format.label} offline (No Watermark)!")
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun encodeMp4Offline(
+        scene: StudioScene,
+        config: ExportConfig,
+        outputFile: File,
+        onProgress: (Float) -> Unit
+    ) {
+        // Align to 16-pixel macroblock multiples; cap MP4 surface to 1920x1080 if encoder limits 4K on mobile
+        val width = (config.resolution.width.coerceAtMost(1920) / 16) * 16
+        val height = (config.resolution.height.coerceAtMost(1080) / 16) * 16
+        val totalFrames = scene.totalFrames.coerceIn(24, 120)
+        val bitrate = (width * height * 4 * (config.qualityPercent / 100f)).toInt().coerceIn(2_000_000, 12_000_000)
+
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+            setInteger(MediaFormat.KEY_FRAME_RATE, config.fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        }
+
+        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        val surface = codec.createInputSurface()
+        codec.start()
+
+        val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        var trackIndex = -1
+        var muxerStarted = false
+        val bufferInfo = MediaCodec.BufferInfo()
+
+        fun drainEncoder(endOfStream: Boolean) {
+            if (endOfStream) codec.signalEndOfInputStream()
+            while (true) {
+                val outIndex = codec.dequeueOutputBuffer(bufferInfo, 10_000)
+                if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    if (!endOfStream) break
+                } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    trackIndex = muxer.addTrack(codec.outputFormat)
+                    muxer.start()
+                    muxerStarted = true
+                } else if (outIndex >= 0) {
+                    val encodedData = codec.getOutputBuffer(outIndex)
+                    if (encodedData != null && bufferInfo.size > 0 && muxerStarted) {
+                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                            encodedData.position(bufferInfo.offset)
+                            encodedData.limit(bufferInfo.offset + bufferInfo.size)
+                            muxer.writeSampleData(trackIndex, encodedData, bufferInfo)
+                        }
+                    }
+                    codec.releaseOutputBuffer(outIndex, false)
+                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                }
+            }
+        }
+
+        try {
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val bmpCanvas = Canvas(bitmap)
+            for (f in 0 until totalFrames) {
+                val eval = SceneEvaluator.evaluate(scene, f)
+                renderSceneToAndroidCanvas(bmpCanvas, scene, eval, width, height, transparentBg = false)
+
+                val surfCanvas = surface.lockCanvas(null)
+                try {
+                    surfCanvas.drawBitmap(bitmap, 0f, 0f, null)
+                } finally {
+                    surface.unlockCanvasAndPost(surfCanvas)
+                }
+                drainEncoder(false)
+                onProgress((f + 1).toFloat() / totalFrames)
+            }
+            bitmap.recycle()
+            drainEncoder(true)
+        } finally {
+            try {
+                codec.stop()
+            } catch (_: Exception) {}
+            codec.release()
+            if (muxerStarted) {
+                try {
+                    muxer.stop()
+                } catch (_: Exception) {}
+            }
+            muxer.release()
+        }
+    }
+
+    private fun encodePngZipOffline(
+        scene: StudioScene,
+        config: ExportConfig,
+        out: OutputStream,
+        onProgress: (Float) -> Unit
+    ) {
+        val w = config.resolution.width.coerceAtMost(1920)
+        val h = config.resolution.height.coerceAtMost(1080)
+        val step = if (scene.totalFrames > 60) 2 else 1
+        val frames = (0 until scene.totalFrames step step).toList()
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        ZipOutputStream(out).use { zip ->
+            frames.forEachIndexed { idx, frameNum ->
+                val eval = SceneEvaluator.evaluate(scene, frameNum)
+                renderSceneToAndroidCanvas(canvas, scene, eval, w, h, config.transparentBackground)
+                zip.putNextEntry(ZipEntry("frame_${frameNum.toString().padStart(4, '0')}.png"))
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, zip)
+                zip.closeEntry()
+                onProgress((idx + 1).toFloat() / frames.size)
+            }
+        }
+        bitmap.recycle()
+    }
+
+    private fun encodeSpriteSheetOffline(
+        scene: StudioScene,
+        config: ExportConfig,
+        out: OutputStream,
+        onProgress: (Float) -> Unit
+    ) {
+        val cols = 4
+        val rows = 4
+        val totalCells = cols * rows
+        val cellW = 480
+        val cellH = 270
+        val sheet = Bitmap.createBitmap(cellW * cols, cellH * rows, Bitmap.Config.ARGB_8888)
+        val sheetCanvas = Canvas(sheet)
+        if (!config.transparentBackground) {
+            sheetCanvas.drawColor(Color.WHITE)
+        }
+        val cellBmp = Bitmap.createBitmap(cellW, cellH, Bitmap.Config.ARGB_8888)
+        val cellCanvas = Canvas(cellBmp)
+
+        for (i in 0 until totalCells) {
+            val frameNum = (i * scene.totalFrames) / totalCells
+            val eval = SceneEvaluator.evaluate(scene, frameNum)
+            renderSceneToAndroidCanvas(cellCanvas, scene, eval, cellW, cellH, config.transparentBackground)
+            val cx = (i % cols) * cellW.toFloat()
+            val cy = (i / cols) * cellH.toFloat()
+            sheetCanvas.drawBitmap(cellBmp, cx, cy, null)
+            onProgress((i + 1).toFloat() / totalCells)
+        }
+        sheet.compress(Bitmap.CompressFormat.PNG, 100, out)
+        cellBmp.recycle()
+        sheet.recycle()
+    }
+
+    private fun encodeGifOffline(
+        scene: StudioScene,
+        config: ExportConfig,
+        out: OutputStream,
+        onProgress: (Float) -> Unit
+    ) {
+        val w = 480
+        val h = 270
+        val frameIndices = (0 until scene.totalFrames step 4).toList()
+        val delayCs = (100 / config.fps.coerceIn(12, 30)).coerceAtLeast(3)
+
+        // Simple deterministic 6-bit 64-color web-safe palette (plus transparency index 0 if needed)
+        val palette = IntArray(256)
+        var pIdx = 0
+        for (r in 0..5) {
+            for (g in 0..5) {
+                for (b in 0..5) {
+                    if (pIdx < 216) {
+                        palette[pIdx++] = Color.rgb(r * 51, g * 51, b * 51)
+                    }
+                }
+            }
+        }
+
+        // Header
+        out.write("GIF89a".toByteArray(Charsets.US_ASCII))
+        writeShortLE(out, w)
+        writeShortLE(out, h)
+        out.write(0xF7) // Global Color Table Flag=1, Color Res=7, Sort=0, Size=7 (256 colors)
+        out.write(0)    // Background color index
+        out.write(0)    // Pixel aspect ratio
+        for (i in 0 until 256) {
+            val c = palette[i]
+            out.write(Color.red(c))
+            out.write(Color.green(c))
+            out.write(Color.blue(c))
+        }
+        // Netscape 2.0 loop block
+        out.write(byteArrayOf(0x21, 0xFF.toByte(), 0x0B))
+        out.write("NETSCAPE2.0".toByteArray(Charsets.US_ASCII))
+        out.write(byteArrayOf(0x03, 0x01, 0x00, 0x00, 0x00))
+
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val pixels = IntArray(w * h)
+        val indexed = ByteArray(w * h)
+
+        frameIndices.forEachIndexed { idx, frameNum ->
+            val eval = SceneEvaluator.evaluate(scene, frameNum)
+            renderSceneToAndroidCanvas(canvas, scene, eval, w, h, transparentBg = false)
+            bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+            for (i in pixels.indices) {
+                val px = pixels[i]
+                val r = (Color.red(px) + 25) / 51
+                val g = (Color.green(px) + 25) / 51
+                val b = (Color.blue(px) + 25) / 51
+                indexed[i] = ((r.coerceIn(0, 5) * 36) + (g.coerceIn(0, 5) * 6) + b.coerceIn(0, 5)).toByte()
+            }
+
+            // Graphic Control Extension
+            out.write(byteArrayOf(0x21, 0xF9.toByte(), 0x04, 0x04))
+            writeShortLE(out, delayCs)
+            out.write(0x00)
+            out.write(0x00)
+
+            // Image Descriptor
+            out.write(0x2C)
+            writeShortLE(out, 0)
+            writeShortLE(out, 0)
+            writeShortLE(out, w)
+            writeShortLE(out, h)
+            out.write(0x00)
+
+            // LZW minimum code size = 8
+            out.write(8)
+            val lzw = lzwEncodeGif(indexed, 8)
+            var pos = 0
+            while (pos < lzw.size) {
+                val chunk = minOf(255, lzw.size - pos)
+                out.write(chunk)
+                out.write(lzw, pos, chunk)
+                pos += chunk
+            }
+            out.write(0x00) // block terminator
+            onProgress((idx + 1).toFloat() / frameIndices.size)
+        }
+
+        out.write(0x3B) // GIF Trailer
+        bmp.recycle()
+    }
+
+    private fun writeShortLE(out: OutputStream, v: Int) {
+        out.write(v and 0xFF)
+        out.write((v shr 8) and 0xFF)
+    }
+
+    private fun lzwEncodeGif(pixels: ByteArray, minCodeSize: Int): ByteArray {
+        val clearCode = 1 shl minCodeSize
+        val endCode = clearCode + 1
+        val out = ByteArrayOutputStream()
+        var codeSize = minCodeSize + 1
+        var nextCode = endCode + 1
+        var bitBuf = 0
+        var bitCount = 0
+
+        fun emit(code: Int) {
+            bitBuf = bitBuf or (code shl bitCount)
+            bitCount += codeSize
+            while (bitCount >= 8) {
+                out.write(bitBuf and 0xFF)
+                bitBuf = bitBuf ushr 8
+                bitCount -= 8
+            }
+        }
+
+        val dict = HashMap<Long, Int>(4096)
+        emit(clearCode)
+        if (pixels.isNotEmpty()) {
+            var prefix = pixels[0].toInt() and 0xFF
+            for (i in 1 until pixels.size) {
+                val ch = pixels[i].toInt() and 0xFF
+                val key = (prefix.toLong() shl 12) or ch.toLong()
+                val found = dict[key]
+                if (found != null) {
+                    prefix = found
+                } else {
+                    emit(prefix)
+                    if (nextCode < 4096) {
+                        dict[key] = nextCode++
+                        if (nextCode > (1 shl codeSize) && codeSize < 12) {
+                            codeSize++
+                        }
+                    } else {
+                        emit(clearCode)
+                        dict.clear()
+                        codeSize = minCodeSize + 1
+                        nextCode = endCode + 1
+                    }
+                    prefix = ch
+                }
+            }
+            emit(prefix)
+        }
+        emit(endCode)
+        if (bitCount > 0) out.write(bitBuf and 0xFF)
+        return out.toByteArray()
+    }
+
+    fun renderSceneToAndroidCanvas(
+        canvas: Canvas,
+        scene: StudioScene,
+        eval: EvaluatedScene,
+        outWidth: Int,
+        outHeight: Int,
+        transparentBg: Boolean
+    ) {
+        if (transparentBg) {
+            canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+        } else {
+            canvas.drawColor(Color.WHITE)
+        }
+
+        canvas.save()
+        val scaleX = outWidth / scene.stageWidth.toFloat()
+        val scaleY = outHeight / scene.stageHeight.toFloat()
+        canvas.scale(scaleX, scaleY)
+
+        // Apply 3D Camera transform
+        val cam = eval.camera
+        canvas.translate(scene.stageWidth / 2f, scene.stageHeight / 2f)
+        canvas.rotate(cam.rollDeg)
+        val orbitScaleX = cos(Math.toRadians(cam.orbitYaw.toDouble())).toFloat().coerceAtLeast(0.35f)
+        canvas.scale(cam.zoom * orbitScaleX, cam.zoom)
+        canvas.translate(-scene.stageWidth / 2f - cam.panX, -scene.stageHeight / 2f - cam.panY)
+
+        val sortedLayers = scene.layers.sortedBy { it.zDepth }
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+
+        sortedLayers.forEach { layer ->
+            if (!layer.visible) return@forEach
+            if (layer.type == LayerType.GROUP || layer.type == LayerType.BONE) return@forEach
+
+            val (dx, dy) = eval.layerOffsets[layer.id] ?: (0f to 0f)
+            val alphaInt = ((eval.layerOpacities[layer.id] ?: layer.opacity) * 255).toInt().coerceIn(0, 255)
+            val boundBone = scene.bones.firstOrNull { it.boundLayerId == layer.id }?.let { eval.bones[it.id] }
+
+            canvas.save()
+            canvas.translate(dx, dy)
+            if (boundBone != null) {
+                val deltaAngle = boundBone.worldAngleDeg - boundBone.bone.angleDeg
+                canvas.rotate(deltaAngle, boundBone.worldStartX, boundBone.worldStartY)
+            }
+
+            when (layer.type) {
+                LayerType.VECTOR -> drawVectorLayer(canvas, layer, alphaInt, paint, strokePaint)
+                LayerType.SWITCH -> drawSwitchLayer(canvas, layer, eval.activeSwitches[layer.id] ?: layer.activeSwitchOption, alphaInt, paint, strokePaint)
+                LayerType.PARTICLE -> drawParticleLayer(canvas, eval.particlesByLayer[layer.id].orEmpty(), alphaInt, paint)
+                LayerType.IMAGE -> {
+                    paint.color = Color.argb(alphaInt, 226, 232, 240)
+                    paint.style = Paint.Style.FILL
+                    canvas.drawRoundRect(RectF(760f, 340f, 1160f, 740f), 20f, 20f, paint)
+                }
+                else -> Unit
+            }
+            canvas.restore()
+        }
+        canvas.restore()
+    }
+
+    private fun drawVectorLayer(
+        canvas: Canvas,
+        layer: StudioLayer,
+        alphaInt: Int,
+        paint: Paint,
+        strokePaint: Paint
+    ) {
+        layer.strokes.forEach { stroke ->
+            if (stroke.points.isEmpty()) return@forEach
+            val path = Path()
+            when (stroke.shapeKind) {
+                ShapeKind.RECT -> if (stroke.points.size >= 2) {
+                    val p0 = stroke.points.first()
+                    val p1 = stroke.points.last()
+                    path.addRect(minOf(p0.x, p1.x), minOf(p0.y, p1.y), maxOf(p0.x, p1.x), maxOf(p0.y, p1.y), Path.Direction.CW)
+                }
+                ShapeKind.ELLIPSE -> if (stroke.points.size >= 2) {
+                    val p0 = stroke.points.first()
+                    val p1 = stroke.points.last()
+                    path.addOval(RectF(minOf(p0.x, p1.x), minOf(p0.y, p1.y), maxOf(p0.x, p1.x), maxOf(p0.y, p1.y)), Path.Direction.CW)
+                }
+                ShapeKind.STAR -> if (stroke.points.size >= 2) {
+                    val c = stroke.points.first()
+                    val edge = stroke.points.last()
+                    val r = kotlin.math.hypot((edge.x - c.x).toDouble(), (edge.y - c.y).toDouble()).toFloat().coerceAtLeast(24f)
+                    for (i in 0 until 10) {
+                        val rad = if (i % 2 == 0) r else r * 0.45f
+                        val ang = Math.toRadians(i * 36.0 - 90.0)
+                        val px = c.x + (cos(ang) * rad).toFloat()
+                        val py = c.y + (sin(ang) * rad).toFloat()
+                        if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                    }
+                    path.close()
+                }
+                ShapeKind.TEXT -> {
+                    paint.color = stroke.strokeColorHex.toInt()
+                    paint.alpha = alphaInt
+                    paint.textSize = (stroke.strokeWidth * 8f).coerceIn(36f, 120f)
+                    canvas.drawText(stroke.textContent.ifBlank { "Toonzity" }, stroke.points.first().x, stroke.points.first().y, paint)
+                    return@forEach
+                }
+                else -> {
+                    path.moveTo(stroke.points.first().x, stroke.points.first().y)
+                    for (i in 1 until stroke.points.size) {
+                        path.lineTo(stroke.points[i].x, stroke.points[i].y)
+                    }
+                    if (stroke.closed) path.close()
+                }
+            }
+
+            if (stroke.closed && stroke.booleanOp != BooleanOp.SUBTRACT) {
+                paint.style = Paint.Style.FILL
+                paint.shader = if (stroke.fillStyle == FillStyle.GRADIENT) {
+                    val b = RectF()
+                    path.computeBounds(b, true)
+                    LinearGradient(b.left, b.top, b.right, b.bottom, stroke.fillColorHex.toInt(), stroke.fillSecondaryColorHex.toInt(), Shader.TileMode.CLAMP)
+                } else null
+                paint.color = stroke.fillColorHex.toInt()
+                paint.alpha = alphaInt
+                canvas.drawPath(path, paint)
+                paint.shader = null
+            }
+
+            strokePaint.color = stroke.strokeColorHex.toInt()
+            strokePaint.alpha = alphaInt
+            strokePaint.strokeWidth = stroke.strokeWidth
+            strokePaint.strokeCap = if (stroke.lineCapRound) Paint.Cap.ROUND else Paint.Cap.SQUARE
+            strokePaint.strokeJoin = Paint.Join.ROUND
+            canvas.drawPath(path, strokePaint)
+        }
+    }
+
+    private fun drawSwitchLayer(
+        canvas: Canvas,
+        layer: StudioLayer,
+        activeOption: String,
+        alphaInt: Int,
+        paint: Paint,
+        strokePaint: Paint
+    ) {
+        if (layer.name.contains("mouth", ignoreCase = true)) {
+            val cx = 960f
+            val cy = 368f
+            paint.style = Paint.Style.FILL
+            paint.color = Color.argb(alphaInt, 153, 27, 27)
+            strokePaint.color = Color.argb(alphaInt, 15, 23, 42)
+            strokePaint.strokeWidth = 5f
+            when (activeOption) {
+                "A", "I" -> {
+                    canvas.drawOval(RectF(cx - 26f, cy - 12f, cx + 26f, cy + 18f), paint)
+                    canvas.drawOval(RectF(cx - 26f, cy - 12f, cx + 26f, cy + 18f), strokePaint)
+                }
+                "O", "U", "W" -> {
+                    canvas.drawOval(RectF(cx - 16f, cy - 14f, cx + 16f, cy + 16f), paint)
+                    canvas.drawOval(RectF(cx - 16f, cy - 14f, cx + 16f, cy + 16f), strokePaint)
+                }
+                "E", "L", "F" -> {
+                    canvas.drawRoundRect(RectF(cx - 28f, cy - 8f, cx + 28f, cy + 10f), 8f, 8f, paint)
+                    canvas.drawRoundRect(RectF(cx - 28f, cy - 8f, cx + 28f, cy + 10f), 8f, 8f, strokePaint)
+                }
+                else -> {
+                    canvas.drawLine(cx - 22f, cy, cx + 22f, cy, strokePaint)
+                }
+            }
+        } else {
+            // Hand Switch Layer
+            paint.style = Paint.Style.FILL
+            paint.color = Color.argb(alphaInt, 253, 230, 138)
+            val hx = 1235f
+            val hy = 505f
+            val r = if (activeOption == "Hand_Closed") 18f else 26f
+            canvas.drawCircle(hx, hy, r, paint)
+            strokePaint.color = Color.argb(alphaInt, 15, 23, 42)
+            strokePaint.strokeWidth = 5f
+            canvas.drawCircle(hx, hy, r, strokePaint)
+        }
+    }
+
+    private fun drawParticleLayer(
+        canvas: Canvas,
+        particles: List<com.example.engine.EvaluatedParticle>,
+        alphaInt: Int,
+        paint: Paint
+    ) {
+        paint.style = Paint.Style.FILL
+        particles.forEach { p ->
+            val baseCol = p.colorHex.toInt()
+            val combinedAlpha = ((alphaInt / 255f) * p.alpha * 255).toInt().coerceIn(0, 255)
+            paint.color = Color.argb(combinedAlpha, Color.red(baseCol), Color.green(baseCol), Color.blue(baseCol))
+            canvas.drawCircle(p.x, p.y, p.radius, paint)
+        }
+    }
+}

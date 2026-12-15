@@ -1,0 +1,887 @@
+package com.example.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DragIndicator
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.example.model.BooleanOp
+import com.example.model.FillStyle
+import com.example.model.InspectorTab
+import com.example.model.LayerType
+import com.example.model.OfflineSfx
+import com.example.model.ParticlePreset
+import com.example.model.ShapeKind
+import com.example.model.StudioLayer
+import com.example.ui.theme.BoneRuby
+import com.example.ui.theme.CameraEmerald
+import com.example.ui.theme.PhysicsOrange
+import com.example.ui.theme.ProGold
+import com.example.ui.theme.ProGoldBright
+import com.example.ui.theme.SmartBoneViolet
+import com.example.ui.theme.StudioBorderSubtle
+import com.example.ui.theme.StudioObsidian
+import com.example.ui.theme.StudioPanelDark
+import com.example.ui.theme.StudioPanelElevated
+import com.example.ui.theme.StudioPanelSurface
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.VectorCyan
+import com.example.viewmodel.StudioDialog
+import com.example.viewmodel.StudioUiState
+import com.example.viewmodel.StudioViewModel
+
+@Composable
+fun InspectorPanel(
+    state: StudioUiState,
+    viewModel: StudioViewModel,
+    onClose: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .background(StudioPanelDark)
+            .border(1.dp, StudioBorderSubtle)
+            .testTag("inspector_panel")
+    ) {
+        // Header + Tabs (Layers | Bones | Styles | Actions)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(StudioPanelSurface)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = state.activeInspectorTab.label.uppercase(),
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                color = ProGold
+            )
+            if (onClose != null) {
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Close Panel", tint = TextSecondary)
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            InspectorTab.entries.forEach { tab ->
+                val selected = tab == state.activeInspectorTab
+                Surface(
+                    color = if (selected) ProGold else StudioPanelElevated,
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clickable { viewModel.setInspectorTab(tab) }
+                        .testTag("tab_${tab.name.lowercase()}")
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                            color = if (selected) StudioObsidian else TextPrimary
+                        )
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = StudioBorderSubtle)
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(10.dp)
+        ) {
+            when (state.activeInspectorTab) {
+                InspectorTab.LAYERS -> LayersTabContent(state, viewModel)
+                InspectorTab.BONES -> BonesTabContent(state, viewModel)
+                InspectorTab.STYLES -> StylesAndProTabContent(state, viewModel)
+                InspectorTab.ACTIONS -> ActionsAndAudioTabContent(state, viewModel)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LayersTabContent(
+    state: StudioUiState,
+    viewModel: StudioViewModel
+) {
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            viewModel.addLayer(LayerType.IMAGE, imageUri = uri)
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = state.layerSearchQuery,
+            onValueChange = { viewModel.setLayerSearchQuery(it) },
+            placeholder = { Text("Find layer...", fontSize = 14.sp, color = TextSecondary) },
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = ProGold,
+                unfocusedBorderColor = StudioBorderSubtle,
+                focusedTextColor = TextPrimary,
+                unfocusedTextColor = TextPrimary
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("layer_search_input")
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = { viewModel.groupSelectedLayer() },
+                colors = ButtonDefaults.buttonColors(containerColor = StudioPanelElevated, contentColor = TextPrimary),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("group_layer_button")
+            ) {
+                Icon(Icons.Default.Folder, contentDescription = null, tint = ProGold, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Group Layer", fontSize = 14.sp)
+            }
+        }
+
+        // Layer list
+        val q = state.layerSearchQuery.trim()
+        val visibleLayers = state.scene.layers.filter { layer ->
+            val matchesQuery = q.isEmpty() || layer.name.contains(q, ignoreCase = true)
+            val parent = layer.parentGroupId?.let { pid -> state.scene.layers.firstOrNull { it.id == pid } }
+            val parentExpanded = parent?.expanded ?: true
+            matchesQuery && (q.isNotEmpty() || parentExpanded)
+        }
+
+        visibleLayers.forEach { layer ->
+            LayerRowCard(
+                layer = layer,
+                selected = layer.id == state.selectedLayerId,
+                isChild = layer.parentGroupId != null,
+                viewModel = viewModel
+            )
+        }
+
+        HorizontalDivider(color = StudioBorderSubtle)
+        Text("Add New Layer", style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp), color = ProGold)
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                AddLayerBtn("+ Vector", Modifier.weight(1f)) { viewModel.addLayer(LayerType.VECTOR) }
+                AddLayerBtn("+ Image", Modifier.weight(1f)) {
+                    photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                AddLayerBtn("+ Bone", Modifier.weight(1f)) { viewModel.addLayer(LayerType.BONE) }
+                AddLayerBtn("+ Group", Modifier.weight(1f)) { viewModel.addLayer(LayerType.GROUP) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                AddLayerBtn("+ Switch", Modifier.weight(1f)) { viewModel.addLayer(LayerType.SWITCH) }
+                AddLayerBtn("+ Particle", Modifier.weight(1f)) { viewModel.addLayer(LayerType.PARTICLE) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddLayerBtn(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 48.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+    ) {
+        Text(label, fontSize = 14.sp, color = TextPrimary, maxLines = 1)
+    }
+}
+
+@Composable
+private fun LayerRowCard(
+    layer: StudioLayer,
+    selected: Boolean,
+    isChild: Boolean,
+    viewModel: StudioViewModel
+) {
+    val typeColor = when (layer.type) {
+        LayerType.VECTOR -> VectorCyan
+        LayerType.IMAGE -> CameraEmerald
+        LayerType.BONE -> BoneRuby
+        LayerType.GROUP -> ProGold
+        LayerType.SWITCH -> SmartBoneViolet
+        LayerType.PARTICLE -> PhysicsOrange
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = if (isChild) 14.dp else 0.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) StudioPanelElevated else StudioPanelSurface)
+            .border(1.dp, if (selected) ProGold else StudioBorderSubtle, RoundedCornerShape(8.dp))
+            .clickable { viewModel.selectLayer(layer.id) }
+            .padding(8.dp)
+            .testTag("layer_row_${layer.id}")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                Icons.Default.DragIndicator,
+                contentDescription = "Reorder handle",
+                tint = TextSecondary,
+                modifier = Modifier.size(18.dp)
+            )
+            if (layer.type == LayerType.GROUP) {
+                IconButton(
+                    onClick = { viewModel.toggleGroupExpanded(layer.id) },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        if (layer.expanded) Icons.Default.ExpandMore else Icons.Default.ChevronRight,
+                        contentDescription = "Expand Group",
+                        tint = ProGold
+                    )
+                }
+            }
+            // Thumbnail badge
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(typeColor.copy(alpha = 0.22f))
+                    .border(1.dp, typeColor, RoundedCornerShape(4.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (layer.type == LayerType.GROUP) {
+                    Icon(Icons.Default.Folder, contentDescription = null, tint = ProGold, modifier = Modifier.size(16.dp))
+                } else {
+                    Text(layer.type.badge, fontSize = 10.sp, color = typeColor, fontWeight = FontWeight.Bold)
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = layer.name,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Op ${(layer.opacity * 100).toInt()}% • Z ${String.format("%.1f", layer.zDepth)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary
+                )
+            }
+            IconButton(
+                onClick = { viewModel.toggleLayerVisibility(layer.id) },
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    if (layer.visible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                    contentDescription = "Toggle Visibility",
+                    tint = if (layer.visible) VectorCyan else TextSecondary
+                )
+            }
+            IconButton(
+                onClick = { viewModel.toggleLayerLock(layer.id) },
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    if (layer.locked) Icons.Default.Lock else Icons.Default.LockOpen,
+                    contentDescription = "Toggle Lock",
+                    tint = if (layer.locked) ProGold else TextSecondary
+                )
+            }
+        }
+
+        if (selected) {
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Opacity ${(layer.opacity * 100).toInt()}%", fontSize = 12.sp, color = TextSecondary, modifier = Modifier.width(86.dp))
+                Slider(
+                    value = layer.opacity,
+                    onValueChange = { viewModel.setLayerOpacity(layer.id, it) },
+                    modifier = Modifier.weight(1f),
+                    colors = SliderDefaults.colors(thumbColor = VectorCyan, activeTrackColor = VectorCyan)
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Z-Depth ${String.format("%.1f", layer.zDepth)}", fontSize = 12.sp, color = TextSecondary, modifier = Modifier.width(86.dp))
+                Slider(
+                    value = layer.zDepth,
+                    onValueChange = { viewModel.setLayerZDepth(layer.id, it) },
+                    valueRange = -5f..5f,
+                    modifier = Modifier.weight(1f),
+                    colors = SliderDefaults.colors(thumbColor = CameraEmerald, activeTrackColor = CameraEmerald)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                IconButton(onClick = { viewModel.moveLayerUp(layer.id) }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up", tint = TextPrimary)
+                }
+                IconButton(onClick = { viewModel.moveLayerDown(layer.id) }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down", tint = TextPrimary)
+                }
+                IconButton(onClick = { viewModel.duplicateLayer(layer.id) }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = "Duplicate", tint = VectorCyan)
+                }
+                IconButton(onClick = { viewModel.deleteLayer(layer.id) }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Default.Delete, contentDescription = "Delete", tint = BoneRuby)
+                }
+                IconButton(onClick = { viewModel.toggleSmartWarp(layer.id) }, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        Icons.Default.GridOn,
+                        contentDescription = "Smart Warp 8x8",
+                        tint = if (layer.smartWarpEnabled) SmartBoneViolet else TextSecondary
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BonesTabContent(
+    state: StudioUiState,
+    viewModel: StudioViewModel
+) {
+    val selectedBone = state.scene.bones.firstOrNull { it.id == state.selectedBoneId }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Skeleton Bones", style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp), color = BoneRuby)
+
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = { viewModel.openDialog(StudioDialog.CREATE_SMART_BONE) },
+                colors = ButtonDefaults.buttonColors(containerColor = SmartBoneViolet, contentColor = Color.White),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+            ) {
+                Text("Create Smart Bone", fontSize = 13.sp, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = { viewModel.createPinBone() },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+            ) {
+                Text("Create Pin Bone", fontSize = 13.sp, color = ProGold, maxLines = 1)
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = { viewModel.bindSelectedLayerToBone() },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+            ) {
+                Text("Bind Layer", fontSize = 14.sp, color = VectorCyan)
+            }
+            OutlinedButton(
+                onClick = { selectedBone?.let { viewModel.unbindBone(it.id) } },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+            ) {
+                Text("Unbind", fontSize = 14.sp, color = TextPrimary)
+            }
+        }
+
+        // Bone list
+        state.scene.bones.forEach { bone ->
+            val selected = bone.id == state.selectedBoneId
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (selected) BoneRuby.copy(alpha = 0.2f) else StudioPanelSurface)
+                    .border(1.dp, if (selected) BoneRuby else StudioBorderSubtle, RoundedCornerShape(6.dp))
+                    .clickable { viewModel.selectBone(bone.id) }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text(
+                        text = bone.name + if (bone.isPin) " (Pin)" else "",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "Angle ${bone.angleDeg.toInt()}° • Str ${String.format("%.1f", bone.strength)}" +
+                            (bone.boundLayerId?.let { " • Bound" } ?: ""),
+                        fontSize = 12.sp,
+                        color = TextSecondary
+                    )
+                }
+                if (bone.constraintEnabled) {
+                    Text(
+                        text = "${bone.minAngleDeg.toInt()}°..${bone.maxAngleDeg.toInt()}°",
+                        fontSize = 12.sp,
+                        color = CameraEmerald
+                    )
+                }
+            }
+        }
+
+        // Bone Constraints Panel
+        if (selectedBone != null) {
+            HorizontalDivider(color = StudioBorderSubtle)
+            Text("Bone Constraints (${selectedBone.name})", style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp), color = CameraEmerald)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Angle Constraints", fontSize = 14.sp, color = TextPrimary)
+                Switch(
+                    checked = selectedBone.constraintEnabled,
+                    onCheckedChange = {
+                        viewModel.updateBoneConstraint(selectedBone.id, it, selectedBone.minAngleDeg, selectedBone.maxAngleDeg)
+                    }
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { viewModel.updateBoneConstraint(selectedBone.id, true, 0f, 150f) },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                ) {
+                    Text("Elbow 0-150°", fontSize = 13.sp, color = CameraEmerald)
+                }
+                OutlinedButton(
+                    onClick = { viewModel.updateBoneConstraint(selectedBone.id, true, 0f, 140f) },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                ) {
+                    Text("Knee 0-140°", fontSize = 13.sp, color = CameraEmerald)
+                }
+            }
+            Text("Angle Control: ${selectedBone.angleDeg.toInt()}°", fontSize = 14.sp, color = TextPrimary)
+            Slider(
+                value = selectedBone.angleDeg,
+                onValueChange = { viewModel.rotateBone(selectedBone.id, it) },
+                valueRange = if (selectedBone.constraintEnabled) selectedBone.minAngleDeg..selectedBone.maxAngleDeg else -180f..180f,
+                colors = SliderDefaults.colors(thumbColor = BoneRuby, activeTrackColor = BoneRuby)
+            )
+            Text("Min Angle: ${selectedBone.minAngleDeg.toInt()}°", fontSize = 13.sp, color = TextSecondary)
+            Slider(
+                value = selectedBone.minAngleDeg,
+                onValueChange = { viewModel.updateBoneConstraint(selectedBone.id, true, it, selectedBone.maxAngleDeg) },
+                valueRange = -180f..180f
+            )
+            Text("Max Angle: ${selectedBone.maxAngleDeg.toInt()}°", fontSize = 13.sp, color = TextSecondary)
+            Slider(
+                value = selectedBone.maxAngleDeg,
+                onValueChange = { viewModel.updateBoneConstraint(selectedBone.id, true, selectedBone.minAngleDeg, it) },
+                valueRange = -180f..180f
+            )
+        }
+
+        // Smart Bones List
+        HorizontalDivider(color = StudioBorderSubtle)
+        Text("Smart Bones (Auto Morph Dial)", style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp), color = SmartBoneViolet)
+        state.scene.smartBones.forEach { sb ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(StudioPanelSurface)
+                    .border(1.dp, SmartBoneViolet.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                    .padding(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(sb.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                    Text("${(sb.currentValue * 100).toInt()}%", fontSize = 13.sp, color = SmartBoneViolet)
+                }
+                Text(sb.targetDescription, fontSize = 12.sp, color = TextSecondary)
+                Slider(
+                    value = sb.currentValue,
+                    onValueChange = { viewModel.dialSmartBone(sb.id, it) },
+                    colors = SliderDefaults.colors(thumbColor = SmartBoneViolet, activeTrackColor = SmartBoneViolet)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StylesAndProTabContent(
+    state: StudioUiState,
+    viewModel: StudioViewModel
+) {
+    val selectedLayer = state.scene.layers.firstOrNull { it.id == state.selectedLayerId }
+    val particleLayer = state.scene.layers.firstOrNull { it.id == state.selectedLayerId && it.type == LayerType.PARTICLE }
+        ?: state.scene.layers.firstOrNull { it.type == LayerType.PARTICLE }
+    var customSwitchOpt by remember { mutableStateOf("") }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Vector Drawing Pro
+        Text("Vector Drawing Pro", style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp), color = VectorCyan)
+        val swatches = listOf(0xFF0F172A, 0xFF38BDF8, 0xFFE5B84B, 0xFFEF4444, 0xFF10B981, 0xFFA855F7, 0xFFF97316, 0xFFFFFFFF)
+        Text("Fill Color", fontSize = 13.sp, color = TextSecondary)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            swatches.forEach { hex ->
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color(hex))
+                        .border(2.dp, if (state.fillColorHex == hex) ProGoldBright else StudioBorderSubtle, CircleShape)
+                        .clickable { viewModel.setFillColor(hex) }
+                )
+            }
+        }
+        Text("Stroke Width: ${state.strokeWidth.toInt()}px", fontSize = 13.sp, color = TextSecondary)
+        Slider(value = state.strokeWidth, onValueChange = { viewModel.setStrokeWidth(it) }, valueRange = 1f..50f)
+        Text("Smoothness: ${state.smoothness.toInt()}", fontSize = 13.sp, color = TextSecondary)
+        Slider(value = state.smoothness, onValueChange = { viewModel.setSmoothness(it) }, valueRange = 0f..10f)
+
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            FillStyle.entries.forEach { fs ->
+                FilterChip(
+                    selected = state.activeFillStyle == fs,
+                    onClick = { viewModel.setFillStyle(fs) },
+                    label = { Text(fs.label, fontSize = 13.sp) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+            }
+            BooleanOp.entries.forEach { op ->
+                FilterChip(
+                    selected = state.activeBooleanOp == op,
+                    onClick = { viewModel.setBooleanOp(op) },
+                    label = { Text("Bool: ${op.label}", fontSize = 13.sp) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+            }
+        }
+
+        // Switch Layer
+        val switchLayer = selectedLayer?.takeIf { it.type == LayerType.SWITCH }
+            ?: state.scene.layers.firstOrNull { it.type == LayerType.SWITCH }
+        if (switchLayer != null) {
+            HorizontalDivider(color = StudioBorderSubtle)
+            Text("Switch Layer (${switchLayer.name})", style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp), color = ProGold)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                switchLayer.switchOptions.forEach { opt ->
+                    FilterChip(
+                        selected = switchLayer.activeSwitchOption == opt,
+                        onClick = { viewModel.setSwitchOption(switchLayer.id, opt) },
+                        label = { Text(opt, fontSize = 13.sp) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = customSwitchOpt,
+                    onValueChange = { customSwitchOpt = it },
+                    placeholder = { Text("New switch name", fontSize = 13.sp) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        viewModel.addSwitchSubOption(switchLayer.id, customSwitchOpt)
+                        customSwitchOpt = ""
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("+ Add", fontSize = 14.sp)
+                }
+            }
+        }
+
+        // Physics Panel
+        HorizontalDivider(color = StudioBorderSubtle)
+        Text("2D Physics Engine", style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp), color = PhysicsOrange)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Enable Physics", fontSize = 14.sp, color = TextPrimary)
+            Switch(checked = state.scene.physics.enabled, onCheckedChange = { viewModel.updatePhysics(enabled = it) })
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Button(
+                onClick = { selectedLayer?.let { viewModel.toggleLayerDynamicPhysics(it.id) } },
+                colors = ButtonDefaults.buttonColors(containerColor = PhysicsOrange, contentColor = StudioObsidian),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+            ) {
+                Text(if (selectedLayer?.dynamicPhysics == true) "Dynamic: ON" else "Make Dynamic", fontSize = 13.sp)
+            }
+            OutlinedButton(
+                onClick = { viewModel.updatePhysics(hasPin = !state.scene.physics.hasPin) },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+            ) {
+                Text(if (state.scene.physics.hasPin) "Pin: ON" else "Pin Point", fontSize = 13.sp, color = ProGold)
+            }
+        }
+        Text("Gravity: ${String.format("%.1f", state.scene.physics.gravity)} m/s²", fontSize = 13.sp, color = TextSecondary)
+        Slider(value = state.scene.physics.gravity, onValueChange = { viewModel.updatePhysics(gravity = it) }, valueRange = 0f..20f)
+        Text("Wind: ${String.format("%.1f", state.scene.physics.wind)}", fontSize = 13.sp, color = TextSecondary)
+        Slider(value = state.scene.physics.wind, onValueChange = { viewModel.updatePhysics(wind = it) }, valueRange = -10f..10f)
+        Text("Bounce: ${String.format("%.2f", state.scene.physics.bounce)}", fontSize = 13.sp, color = TextSecondary)
+        Slider(value = state.scene.physics.bounce, onValueChange = { viewModel.updatePhysics(bounce = it) }, valueRange = 0f..1f)
+
+        // Particles Panel
+        HorizontalDivider(color = StudioBorderSubtle)
+        Text("Particle Emitter", style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp), color = ProGoldBright)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            ParticlePreset.entries.forEach { preset ->
+                FilterChip(
+                    selected = particleLayer?.particleConfig?.preset == preset,
+                    onClick = { viewModel.selectParticlePreset(preset) },
+                    label = { Text(preset.label, fontSize = 13.sp) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+            }
+        }
+        val pCfg = particleLayer?.particleConfig
+        if (pCfg != null) {
+            Text("Count: ${pCfg.count}", fontSize = 13.sp, color = TextSecondary)
+            Slider(value = pCfg.count.toFloat(), onValueChange = { c -> viewModel.updateSelectedParticleConfig { it.copy(count = c.toInt()) } }, valueRange = 20f..200f)
+            Text("Speed: ${String.format("%.1f", pCfg.speed)}", fontSize = 13.sp, color = TextSecondary)
+            Slider(value = pCfg.speed, onValueChange = { s -> viewModel.updateSelectedParticleConfig { it.copy(speed = s) } }, valueRange = 0.2f..3f)
+            Text("Size: ${pCfg.size.toInt()}px", fontSize = 13.sp, color = TextSecondary)
+            Slider(value = pCfg.size, onValueChange = { sz -> viewModel.updateSelectedParticleConfig { it.copy(size = sz) } }, valueRange = 3f..24f)
+        }
+
+        // 3D Camera Controls
+        HorizontalDivider(color = StudioBorderSubtle)
+        Text("3D Camera & Depth", style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp), color = CameraEmerald)
+        Text("Camera Zoom: ${(state.scene.camera.zoom * 100).toInt()}%", fontSize = 13.sp, color = TextSecondary)
+        Slider(value = state.scene.camera.zoom, onValueChange = { z -> viewModel.updateCamera { it.copy(zoom = z) } }, valueRange = 0.5f..2.5f)
+        Text("3D Orbit Yaw: ${state.scene.camera.orbitYaw.toInt()}°", fontSize = 13.sp, color = TextSecondary)
+        Slider(value = state.scene.camera.orbitYaw, onValueChange = { o -> viewModel.updateCamera { it.copy(orbitYaw = o) } }, valueRange = -55f..55f)
+        Text("Camera Roll: ${state.scene.camera.rollDeg.toInt()}°", fontSize = 13.sp, color = TextSecondary)
+        Slider(value = state.scene.camera.rollDeg, onValueChange = { r -> viewModel.updateCamera { it.copy(rollDeg = r) } }, valueRange = -45f..45f)
+        Button(
+            onClick = { viewModel.addCameraKeyframe() },
+            colors = ButtonDefaults.buttonColors(containerColor = CameraEmerald, contentColor = StudioObsidian),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        ) {
+            Text("+ Keyframe 3D Camera", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun ActionsAndAudioTabContent(
+    state: StudioUiState,
+    viewModel: StudioViewModel
+) {
+    val context = LocalContext.current
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        // Even if denied, OfflineAudioEngine safely falls back to clean voice envelope or runs real Mic if granted
+        viewModel.recordMicAndLipSync()
+    }
+    val audioFilePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importAudioAndLipSync(context, uri, uri.lastPathSegment ?: "Phone_Audio")
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Actions Panel (Idle, Walk, Run, Jump, Talk, Blink, Custom)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Actions Library", style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp), color = ProGold)
+            OutlinedButton(
+                onClick = { viewModel.openDialog(StudioDialog.ADD_ACTION) },
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("+ New Action", fontSize = 13.sp, color = ProGold)
+            }
+        }
+
+        state.scene.actions.forEach { action ->
+            val playingThis = state.playingActionId == action.id
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (playingThis) ProGold.copy(alpha = 0.2f) else StudioPanelSurface)
+                    .border(1.dp, if (playingThis) ProGold else StudioBorderSubtle, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text(action.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
+                    Text("${action.durationFrames} frames", fontSize = 12.sp, color = TextSecondary)
+                }
+                if (playingThis) {
+                    Button(
+                        onClick = { viewModel.stopAction() },
+                        colors = ButtonDefaults.buttonColors(containerColor = BoneRuby, contentColor = Color.White),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.Stop, contentDescription = "Stop", modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Stop", fontSize = 13.sp)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { viewModel.playAction(action) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = "Play Action", tint = ProGold, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Play", fontSize = 13.sp, color = TextPrimary)
+                    }
+                }
+            }
+        }
+
+        // Offline Lip Sync (Papagayo)
+        HorizontalDivider(color = StudioBorderSubtle)
+        Text("Lip Sync (Offline Papagayo)", style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp), color = VectorCyan)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = {
+                    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    if (granted) viewModel.recordMicAndLipSync()
+                    else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = BoneRuby, contentColor = Color.White),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("record_mic_button")
+            ) {
+                Icon(Icons.Default.Mic, contentDescription = "Record Mic", modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(if (state.isRecordingMic) "Recording..." else "Record", fontSize = 14.sp)
+            }
+            OutlinedButton(
+                onClick = { audioFilePicker.launch("audio/*") },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("import_audio_button")
+            ) {
+                Icon(Icons.Default.AudioFile, contentDescription = "Import Audio", tint = VectorCyan, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Import", fontSize = 14.sp, color = TextPrimary)
+            }
+        }
+        Button(
+            onClick = { viewModel.runAutoLipSync() },
+            colors = ButtonDefaults.buttonColors(containerColor = ProGold, contentColor = StudioObsidian),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("auto_lip_sync_button")
+        ) {
+            Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Auto Lip Sync (A,E,I,O,U,M,Rest,L,F,W)", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        }
+
+        // Offline Synthesized Sound Effects (11 SFX - NO mp3 files needed!)
+        HorizontalDivider(color = StudioBorderSubtle)
+        Text("Offline Audio Synth (Zero MP3 Files)", style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp), color = ProGoldBright)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            OfflineSfx.entries.chunked(3).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    row.forEach { sfx ->
+                        OutlinedButton(
+                            onClick = { viewModel.playAndAddOfflineSfx(sfx) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp)
+                        ) {
+                            Text(sfx.label, fontSize = 13.sp, color = TextPrimary, maxLines = 1)
+                        }
+                    }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+}
