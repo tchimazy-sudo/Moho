@@ -45,6 +45,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -87,6 +88,7 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VectorCyan
 import com.example.viewmodel.BindPointsMode
+import com.example.viewmodel.ColorPickerTarget
 import com.example.viewmodel.SelectTargetMode
 import com.example.viewmodel.StudioDialog
 import com.example.viewmodel.StudioUiState
@@ -570,6 +572,40 @@ private fun ToolOptionsBar(
                             )
                         )
                     }
+                    FilterChip(
+                        selected = false,
+                        onClick = { viewModel.openColorPicker(ColorPickerTarget.FILL) },
+                        leadingIcon = {
+                            Box(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(selectedStrokeObjs.first().fillColorHex))
+                                    .border(1.dp, Color.White, CircleShape)
+                            )
+                        },
+                        label = { Text("Fill Color", fontSize = 13.sp) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("topbar_select_fill_color_btn")
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = { viewModel.openColorPicker(ColorPickerTarget.STROKE) },
+                        leadingIcon = {
+                            Box(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(selectedStrokeObjs.first().strokeColorHex))
+                                    .border(1.dp, Color.White, CircleShape)
+                            )
+                        },
+                        label = { Text("Stroke Color", fontSize = 13.sp) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("topbar_select_stroke_color_btn")
+                    )
                 }
                 if (selectedLayer?.type == LayerType.IMAGE) {
                     ImageLayerQuickOptions(
@@ -751,7 +787,58 @@ private fun ToolOptionsBar(
                 }
             }
 
-            ToolType.DRAW, ToolType.SHAPES, ToolType.FILL, ToolType.ADD_POINT, ToolType.CURVATURE -> {
+            ToolType.DRAW, ToolType.SHAPES, ToolType.FILL, ToolType.ADD_POINT, ToolType.CURVATURE, ToolType.TEXT -> {
+                FilterChip(
+                    selected = false,
+                    onClick = { viewModel.openColorPicker(ColorPickerTarget.FILL) },
+                    leadingIcon = {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(Color(state.fillColorHex))
+                                .border(1.5.dp, Color.White, CircleShape)
+                        )
+                    },
+                    label = { Text("Fill", fontSize = 13.sp) },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("topbar_fill_color_btn")
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = { viewModel.openColorPicker(ColorPickerTarget.STROKE) },
+                    leadingIcon = {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(Color(state.strokeColorHex))
+                                .border(1.5.dp, Color.White, CircleShape)
+                        )
+                    },
+                    label = { Text("Stroke", fontSize = 13.sp) },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("topbar_stroke_color_btn")
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = { viewModel.openColorPicker(ColorPickerTarget.FILL_SECONDARY) },
+                    leadingIcon = {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(Color(state.fillSecondaryColorHex))
+                                .border(1.5.dp, Color.White, CircleShape)
+                        )
+                    },
+                    label = { Text("Grad 2", fontSize = 13.sp) },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("topbar_grad2_color_btn")
+                )
                 Text("W:${state.strokeWidth.toInt()}", fontSize = 14.sp, color = TextPrimary)
                 Slider(
                     value = state.strokeWidth,
@@ -760,51 +847,53 @@ private fun ToolOptionsBar(
                     modifier = Modifier.width(105.dp),
                     colors = SliderDefaults.colors(thumbColor = VectorCyan, activeTrackColor = VectorCyan)
                 )
-                ShapeKind.entries.filter { it != ShapeKind.TEXT }.forEach { kind ->
-                    FilterChip(
-                        selected = state.selectedShapeKind == kind,
-                        onClick = { viewModel.setShapeKind(kind) },
-                        label = { Text(kind.label, fontSize = 14.sp) },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = VectorCyan.copy(alpha = 0.22f),
-                            selectedLabelColor = VectorCyan
+                if (state.activeTool != ToolType.TEXT) {
+                    ShapeKind.entries.filter { it != ShapeKind.TEXT }.forEach { kind ->
+                        FilterChip(
+                            selected = state.selectedShapeKind == kind,
+                            onClick = { viewModel.setShapeKind(kind) },
+                            label = { Text(kind.label, fontSize = 14.sp) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = VectorCyan.copy(alpha = 0.22f),
+                                selectedLabelColor = VectorCyan
+                            )
                         )
-                    )
-                }
-                StrokeMaskRole.entries.forEach { role ->
-                    FilterChip(
-                        selected = state.activeStrokeMaskRole == role,
-                        onClick = { viewModel.setActiveStrokeMaskRole(role) },
-                        label = { Text(role.label, fontSize = 13.sp) },
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("draw_mask_role_${role.name.lowercase()}"),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = when (role) {
-                                StrokeMaskRole.MASK_ADD -> SmartBoneViolet.copy(alpha = 0.28f)
-                                StrokeMaskRole.MASK_SUBTRACT -> PhysicsOrange.copy(alpha = 0.28f)
-                                StrokeMaskRole.NORMAL -> VectorCyan.copy(alpha = 0.22f)
-                            },
-                            selectedLabelColor = TextPrimary
+                    }
+                    StrokeMaskRole.entries.forEach { role ->
+                        FilterChip(
+                            selected = state.activeStrokeMaskRole == role,
+                            onClick = { viewModel.setActiveStrokeMaskRole(role) },
+                            label = { Text(role.label, fontSize = 13.sp) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("draw_mask_role_${role.name.lowercase()}"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = when (role) {
+                                    StrokeMaskRole.MASK_ADD -> SmartBoneViolet.copy(alpha = 0.28f)
+                                    StrokeMaskRole.MASK_SUBTRACT -> PhysicsOrange.copy(alpha = 0.28f)
+                                    StrokeMaskRole.NORMAL -> VectorCyan.copy(alpha = 0.22f)
+                                },
+                                selectedLabelColor = TextPrimary
+                            )
                         )
-                    )
-                }
-                FillStyle.entries.forEach { fs ->
-                    FilterChip(
-                        selected = state.activeFillStyle == fs,
-                        onClick = { viewModel.setFillStyle(fs) },
-                        label = { Text(fs.label, fontSize = 14.sp) },
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    )
-                }
-                BooleanOp.entries.forEach { op ->
-                    FilterChip(
-                        selected = state.activeBooleanOp == op,
-                        onClick = { viewModel.setBooleanOp(op) },
-                        label = { Text(op.label, fontSize = 14.sp) },
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    )
+                    }
+                    FillStyle.entries.forEach { fs ->
+                        FilterChip(
+                            selected = state.activeFillStyle == fs,
+                            onClick = { viewModel.setFillStyle(fs) },
+                            label = { Text(fs.label, fontSize = 14.sp) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
+                    BooleanOp.entries.forEach { op ->
+                        FilterChip(
+                            selected = state.activeBooleanOp == op,
+                            onClick = { viewModel.setBooleanOp(op) },
+                            label = { Text(op.label, fontSize = 14.sp) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
                 }
             }
 

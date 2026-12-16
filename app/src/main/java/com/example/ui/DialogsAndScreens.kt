@@ -2,16 +2,20 @@ package com.example.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -46,15 +50,22 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -74,6 +85,7 @@ import com.example.model.BoneSwitchTarget
 import com.example.model.LayerType
 import com.example.ui.theme.BoneRuby
 import com.example.ui.theme.CameraEmerald
+import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.ProGold
 import com.example.ui.theme.ProGoldBright
 import com.example.ui.theme.ProGoldDim
@@ -85,6 +97,7 @@ import com.example.ui.theme.StudioPanelSurface
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VectorCyan
+import com.example.viewmodel.ColorPickerTarget
 import com.example.viewmodel.StudioDialog
 import com.example.viewmodel.StudioUiState
 import com.example.viewmodel.StudioViewModel
@@ -105,6 +118,7 @@ fun StudioDialogsHost(
         StudioDialog.ADD_ACTION -> AddActionDialog(viewModel)
         StudioDialog.TEXT_TOOL -> TextToolDialog(viewModel)
         StudioDialog.TIMELINE_RANGE -> TimelineRangeDialog(state, viewModel)
+        StudioDialog.COLOR_PICKER -> ProColorPickerDialog(state, viewModel)
         StudioDialog.NONE -> Unit
     }
 }
@@ -598,6 +612,7 @@ private fun CreateSmartBoneDialog(state: StudioUiState, viewModel: StudioViewMod
                                 name = when (target) {
                                     BoneSwitchTarget.NONE -> "Arm Bend"
                                     BoneSwitchTarget.ACTION -> "Action Switch"
+                                    BoneSwitchTarget.HEAD_TURN -> "Head Turn Switch"
                                     BoneSwitchTarget.MOUTH_SYNC -> "Mouth Sync Switch"
                                     BoneSwitchTarget.EYE -> "Eye Switch"
                                     BoneSwitchTarget.SWITCH_LAYER -> "Layer Switch"
@@ -1055,5 +1070,323 @@ private fun formatSecondsInput(frames: Int, fps: Int): String {
         kotlin.math.round(sec).toInt().toString()
     } else {
         String.format(java.util.Locale.US, "%.2f", sec)
+    }
+}
+
+@Composable
+private fun ProColorPickerDialog(
+    state: StudioUiState,
+    viewModel: StudioViewModel
+) {
+    var activeTarget by remember { mutableStateOf(state.colorPickerTarget) }
+    val initialLong = when (activeTarget) {
+        ColorPickerTarget.FILL -> state.fillColorHex
+        ColorPickerTarget.STROKE -> state.strokeColorHex
+        ColorPickerTarget.FILL_SECONDARY -> state.fillSecondaryColorHex
+    }
+
+    fun argbLongToHsv(hex: Long): FloatArray {
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(hex.toInt(), hsv)
+        return hsv
+    }
+
+    val initHsv = remember(activeTarget, initialLong) { argbLongToHsv(initialLong) }
+    var hue by remember(activeTarget) { mutableFloatStateOf(initHsv[0].coerceIn(0f, 360f)) }
+    var sat by remember(activeTarget) { mutableFloatStateOf(initHsv[1].coerceIn(0f, 1f)) }
+    var value by remember(activeTarget) { mutableFloatStateOf(initHsv[2].coerceIn(0f, 1f)) }
+    var alphaVal by remember(activeTarget) { mutableFloatStateOf(((initialLong ushr 24) and 0xFFL).toFloat() / 255f) }
+
+    val currentColorInt = android.graphics.Color.HSVToColor(
+        (alphaVal.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255),
+        floatArrayOf(hue.coerceIn(0f, 360f), sat.coerceIn(0f, 1f), value.coerceIn(0f, 1f))
+    )
+    val currentColorLong = currentColorInt.toLong() and 0xFFFFFFFFL
+    val currentComposeColor = Color(currentColorLong)
+
+    var hexInput by remember(currentColorLong) {
+        mutableStateOf(String.format(java.util.Locale.US, "#%08X", currentColorLong))
+    }
+
+    fun loadColorLong(cLong: Long) {
+        val hsv = argbLongToHsv(cLong)
+        hue = hsv[0].coerceIn(0f, 360f)
+        sat = hsv[1].coerceIn(0f, 1f)
+        value = hsv[2].coerceIn(0f, 1f)
+        alphaVal = (((cLong ushr 24) and 0xFFL).toFloat() / 255f).coerceIn(0f, 1f)
+    }
+
+    val studioSwatches = remember {
+        listOf(
+            // Neutrals & Skin
+            0xFF000000, 0xFF0F172A, 0xFF334155, 0xFF64748B, 0xFF94A3B8, 0xFFCBD5E1, 0xFFF1F5F9, 0xFFFFFFFF,
+            // Warm Reds / Oranges / Skin Tones
+            0xFF7F1D1D, 0xFFDC2626, 0xFFEF4444, 0xFFFB7185, 0xFFFCA5A5, 0xFFF97316, 0xFFF59E0B, 0xFFFDE68A,
+            // Yellows / Greens / Teals
+            0xFFFACC15, 0xFFE5B84B, 0xFF84CC16, 0xFF22C55E, 0xFF10B981, 0xFF14B8A6, 0xFF06B6D4, 0xFF0EA5E9,
+            // Blues / Purples / Pinks / Browns
+            0xFF38BDF8, 0xFF2563EB, 0xFF1D4ED8, 0xFF4F46E5, 0xFF7C3AED, 0xFFA855F7, 0xFFEC4899, 0xFF92400E
+        )
+    }
+
+    val hasSelectedShapes = state.selectedStrokeId != null || state.selectedStrokeIds.isNotEmpty()
+
+    Dialog(onDismissRequest = { viewModel.closeDialog() }) {
+        Surface(
+            color = StudioPanelDark,
+            shape = RoundedCornerShape(12.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, ProGold),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("pro_color_picker_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(14.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(currentComposeColor)
+                                .border(1.5.dp, Color.White, RoundedCornerShape(8.dp))
+                        )
+                        Column {
+                            Text("Full Color Picker", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = ProGoldBright)
+                            Text(String.format(java.util.Locale.US, "#%08X", currentColorLong), fontSize = 11.sp, color = TextSecondary, fontFamily = MonoFontFamily)
+                        }
+                    }
+                    IconButton(onClick = { viewModel.closeDialog() }, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = TextSecondary)
+                    }
+                }
+
+                // Target Selector: Fill / Stroke / Gradient 2nd
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    ColorPickerTarget.entries.forEach { target ->
+                        FilterChip(
+                            selected = activeTarget == target,
+                            onClick = { activeTarget = target },
+                            label = { Text(target.label, fontSize = 12.sp) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("color_target_${target.name.lowercase()}")
+                        )
+                    }
+                }
+
+                // 2D Saturation & Value Spectrum Box
+                val huePureColor = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, 1f, 1f)))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(170.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .border(1.dp, StudioBorderSubtle, RoundedCornerShape(8.dp))
+                        .testTag("color_sv_box")
+                        .pointerInput(Unit) {
+                            detectTapGestures { pos ->
+                                sat = (pos.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                value = (1f - (pos.y / size.height.toFloat().coerceAtLeast(1f))).coerceIn(0f, 1f)
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, _ ->
+                                change.consume()
+                                sat = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                value = (1f - (change.position.y / size.height.toFloat().coerceAtLeast(1f))).coerceIn(0f, 1f)
+                            }
+                        }
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawRect(brush = Brush.horizontalGradient(listOf(Color.White, huePureColor)))
+                        drawRect(brush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black)))
+                        val cx = sat.coerceIn(0f, 1f) * size.width
+                        val cy = (1f - value.coerceIn(0f, 1f)) * size.height
+                        drawCircle(Color.Black, radius = 12f, center = Offset(cx, cy), style = Stroke(width = 4f))
+                        drawCircle(Color.White, radius = 10f, center = Offset(cx, cy), style = Stroke(width = 2.5f))
+                    }
+                }
+
+                // Interactive Rainbow Hue Bar
+                val hueStops = remember {
+                    listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .border(1.dp, StudioBorderSubtle, RoundedCornerShape(8.dp))
+                        .testTag("color_hue_bar")
+                        .pointerInput(Unit) {
+                            detectTapGestures { pos ->
+                                hue = ((pos.x / size.width.toFloat().coerceAtLeast(1f)) * 360f).coerceIn(0f, 360f)
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, _ ->
+                                change.consume()
+                                hue = ((change.position.x / size.width.toFloat().coerceAtLeast(1f)) * 360f).coerceIn(0f, 360f)
+                            }
+                        }
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawRect(brush = Brush.horizontalGradient(hueStops))
+                        val hx = (hue / 360f).coerceIn(0f, 1f) * size.width
+                        drawLine(Color.Black, Offset(hx, 0f), Offset(hx, size.height), strokeWidth = 7f)
+                        drawLine(Color.White, Offset(hx, 0f), Offset(hx, size.height), strokeWidth = 3f)
+                    }
+                }
+
+                // Alpha & RGB Precision Sliders
+                val r = android.graphics.Color.red(currentColorInt)
+                val g = android.graphics.Color.green(currentColorInt)
+                val b = android.graphics.Color.blue(currentColorInt)
+                val a = android.graphics.Color.alpha(currentColorInt)
+
+                Text("Opacity: ${(alphaVal * 100).toInt()}%  •  RGBA($r, $g, $b, $a)", fontSize = 12.sp, color = TextSecondary)
+                Slider(
+                    value = alphaVal,
+                    onValueChange = { alphaVal = it.coerceIn(0f, 1f) },
+                    valueRange = 0f..1f
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("R", fontSize = 12.sp, color = BoneRuby, fontWeight = FontWeight.Bold, modifier = Modifier.width(16.dp))
+                    Slider(
+                        value = r / 255f,
+                        onValueChange = {
+                            val nextInt = android.graphics.Color.argb(a, (it * 255f).toInt().coerceIn(0, 255), g, b)
+                            loadColorLong(nextInt.toLong() and 0xFFFFFFFFL)
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text("G", fontSize = 12.sp, color = CameraEmerald, fontWeight = FontWeight.Bold, modifier = Modifier.width(16.dp))
+                    Slider(
+                        value = g / 255f,
+                        onValueChange = {
+                            val nextInt = android.graphics.Color.argb(a, r, (it * 255f).toInt().coerceIn(0, 255), b)
+                            loadColorLong(nextInt.toLong() and 0xFFFFFFFFL)
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text("B", fontSize = 12.sp, color = VectorCyan, fontWeight = FontWeight.Bold, modifier = Modifier.width(16.dp))
+                    Slider(
+                        value = b / 255f,
+                        onValueChange = {
+                            val nextInt = android.graphics.Color.argb(a, r, g, (it * 255f).toInt().coerceIn(0, 255))
+                            loadColorLong(nextInt.toLong() and 0xFFFFFFFFL)
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Direct Hex Input (#RRGGBB or #AARRGGBB)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = hexInput,
+                        onValueChange = { txt ->
+                            hexInput = txt
+                            val clean = txt.trim().removePrefix("#")
+                            val parsed = when (clean.length) {
+                                6 -> clean.toLongOrNull(16)?.let { 0xFF000000L or it }
+                                8 -> clean.toLongOrNull(16)
+                                else -> null
+                            }
+                            if (parsed != null) loadColorLong(parsed)
+                        },
+                        label = { Text("Hex (#AARRGGBB or #RRGGBB)", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("color_hex_input")
+                    )
+                }
+
+                // 32 Curated Studio Swatches
+                Text("Studio Swatches", fontSize = 12.sp, color = VectorCyan, fontWeight = FontWeight.SemiBold)
+                studioSwatches.chunked(8).forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        row.forEach { hex ->
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(hex))
+                                    .border(
+                                        width = if (hex == currentColorLong) 2.5.dp else 1.dp,
+                                        color = if (hex == currentColorLong) ProGoldBright else StudioBorderSubtle,
+                                        shape = CircleShape
+                                    )
+                                    .clickable { loadColorLong(hex) }
+                            )
+                        }
+                    }
+                }
+
+                // Recent Colors
+                if (state.recentColors.isNotEmpty()) {
+                    Text("Recent Colors", fontSize = 12.sp, color = TextSecondary)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                    ) {
+                        state.recentColors.forEach { hex ->
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(hex))
+                                    .border(1.dp, StudioBorderSubtle, CircleShape)
+                                    .clickable { loadColorLong(hex) }
+                            )
+                        }
+                    }
+                }
+
+                // Action Buttons
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (hasSelectedShapes) {
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.applyPickedColor(activeTarget, currentColorLong, applyToSelectedShapes = true)
+                                viewModel.closeDialog()
+                            },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("color_apply_selected_btn")
+                        ) {
+                            Text("Apply Selected", fontSize = 13.sp, color = VectorCyan)
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            viewModel.applyPickedColor(activeTarget, currentColorLong, applyToSelectedShapes = false)
+                            viewModel.closeDialog()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = ProGold, contentColor = StudioObsidian),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("color_apply_btn")
+                    ) {
+                        Text("Use Color", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
     }
 }

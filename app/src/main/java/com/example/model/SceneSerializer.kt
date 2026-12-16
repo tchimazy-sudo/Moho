@@ -554,57 +554,334 @@ object SceneSerializer {
                         points = listOf(VectorPoint(180f, 880f), VectorPoint(1740f, 880f)),
                         strokeColorHex = 0xFF94A3B8,
                         strokeWidth = 6f
-                    )
-                )
-            ),
-            StudioLayer(
-                id = charGroupId,
-                name = "Character Rig",
-                type = LayerType.GROUP,
-                expanded = true,
-                zDepth = 0f
-            ),
-            StudioLayer(
-                id = "layer_torso",
-                name = "Torso & Cape",
-                type = LayerType.VECTOR,
-                parentGroupId = charGroupId,
-                zDepth = 0.2f,
-                strokes = listOf(
+                    ),
                     VectorStroke(
-                        id = "st_torso",
-                        shapeKind = ShapeKind.POLYGON,
-                        points = listOf(
-                            VectorPoint(875f, 430f),
-                            VectorPoint(1045f, 430f),
-                            VectorPoint(1015f, 650f),
-                            VectorPoint(905f, 650f)
-                        ),
-                        strokeColorHex = 0xFF0F172A,
-                        fillColorHex = 0xFF1D4ED8,
-                        fillSecondaryColorHex = 0xFF38BDF8,
-                        fillStyle = FillStyle.GRADIENT,
-                        strokeWidth = 8f,
+                        id = "st_shadow",
+                        shapeKind = ShapeKind.ELLIPSE,
+                        points = listOf(VectorPoint(835f, 862f), VectorPoint(1085f, 896f)),
+                        strokeColorHex = 0xFFCBD5E1,
+                        fillColorHex = 0xFFCBD5E1,
+                        strokeWidth = 2f,
                         closed = true
                     )
                 )
             ),
             StudioLayer(
-                id = "layer_head",
-                name = "Head & Visor",
+                id = charGroupId,
+                name = "Hero Character Rig",
+                type = LayerType.GROUP,
+                expanded = true,
+                zDepth = 0f
+            ),
+            StudioLayer(
+                id = "layer_arm_r",
+                name = "Arm_R Vector",
                 type = LayerType.VECTOR,
                 parentGroupId = charGroupId,
-                zDepth = 0.5f,
+                zDepth = 0.05f,
                 strokes = listOf(
+                    VectorStroke(
+                        id = "st_arm_r",
+                        shapeKind = ShapeKind.POLYGON,
+                        points = listOf(
+                            VectorPoint(862f, 452f),
+                            VectorPoint(892f, 478f),
+                            VectorPoint(784f, 576f),
+                            VectorPoint(752f, 548f)
+                        ),
+                        strokeColorHex = 0xFF0F172A,
+                        fillColorHex = 0xFF1D4ED8,
+                        fillSecondaryColorHex = 0xFF38BDF8,
+                        fillStyle = FillStyle.GRADIENT,
+                        strokeWidth = 7f,
+                        closed = true
+                    ),
+                    VectorStroke(
+                        id = "st_hand_r",
+                        shapeKind = ShapeKind.ELLIPSE,
+                        points = listOf(VectorPoint(732f, 548f), VectorPoint(780f, 594f)),
+                        strokeColorHex = 0xFF0F172A,
+                        fillColorHex = 0xFFFDE68A,
+                        strokeWidth = 6f,
+                        closed = true
+                    )
+                )
+            ),
+            StudioLayer(
+                id = "layer_leg_r",
+                name = "Leg_R Vector",
+                type = LayerType.VECTOR,
+                parentGroupId = charGroupId,
+                zDepth = 0.12f,
+                strokes = listOf(
+                    VectorStroke(
+                        id = "st_leg_r",
+                        shapeKind = ShapeKind.POLYGON,
+                        points = listOf(
+                            VectorPoint(968f, 646f),
+                            VectorPoint(1018f, 646f),
+                            VectorPoint(1014f, 836f),
+                            VectorPoint(970f, 836f)
+                        ),
+                        strokeColorHex = 0xFF0F172A,
+                        fillColorHex = 0xFF1E293B,
+                        fillSecondaryColorHex = 0xFF334155,
+                        fillStyle = FillStyle.GRADIENT,
+                        strokeWidth = 7f,
+                        closed = true
+                    ),
+                    VectorStroke(
+                        id = "st_shoe_r",
+                        shapeKind = ShapeKind.POLYGON,
+                        points = listOf(
+                            VectorPoint(966f, 836f),
+                            VectorPoint(1016f, 836f),
+                            VectorPoint(1042f, 868f),
+                            VectorPoint(1042f, 880f),
+                            VectorPoint(964f, 880f)
+                        ),
+                        strokeColorHex = 0xFF0F172A,
+                        fillColorHex = 0xFFEF4444,
+                        fillSecondaryColorHex = 0xFFE5B84B,
+                        fillStyle = FillStyle.GRADIENT,
+                        strokeWidth = 6f,
+                        closed = true
+                    )
+                )
+            ),
+            StudioLayer(
+                id = "layer_leg_l",
+                name = "Leg_L Vector",
+                type = LayerType.VECTOR,
+                parentGroupId = charGroupId,
+                zDepth = 0.14f,
+                strokes = listOf(
+                    VectorStroke(
+                        id = "st_leg_l",
+                        shapeKind = ShapeKind.POLYGON,
+                        points = listOf(
+                            VectorPoint(902f, 646f),
+                            VectorPoint(952f, 646f),
+                            VectorPoint(950f, 836f),
+                            VectorPoint(906f, 836f)
+                        ),
+                        strokeColorHex = 0xFF0F172A,
+                        fillColorHex = 0xFF334155,
+                        fillSecondaryColorHex = 0xFF475569,
+                        fillStyle = FillStyle.GRADIENT,
+                        strokeWidth = 7f,
+                        closed = true
+                    ),
+                    VectorStroke(
+                        id = "st_shoe_l",
+                        shapeKind = ShapeKind.POLYGON,
+                        points = listOf(
+                            VectorPoint(904f, 836f),
+                            VectorPoint(954f, 836f),
+                            VectorPoint(956f, 880f),
+                            VectorPoint(878f, 880f),
+                            VectorPoint(878f, 868f)
+                        ),
+                        strokeColorHex = 0xFF0F172A,
+                        fillColorHex = 0xFFEF4444,
+                        fillSecondaryColorHex = 0xFFE5B84B,
+                        fillStyle = FillStyle.GRADIENT,
+                        strokeWidth = 6f,
+                        closed = true
+                    )
+                )
+            ),
+            StudioLayer(
+                id = "layer_torso",
+                name = "Hero Hoodie & Torso",
+                type = LayerType.VECTOR,
+                parentGroupId = charGroupId,
+                zDepth = 0.25f,
+                strokes = listOf(
+                    VectorStroke(
+                        id = "st_neck",
+                        shapeKind = ShapeKind.RECT,
+                        points = listOf(VectorPoint(938f, 405f), VectorPoint(982f, 448f)),
+                        strokeColorHex = 0xFF0F172A,
+                        fillColorHex = 0xFFFCD34D,
+                        strokeWidth = 6f,
+                        closed = true
+                    ),
+                    VectorStroke(
+                        id = "st_torso",
+                        shapeKind = ShapeKind.POLYGON,
+                        points = listOf(
+                            VectorPoint(870f, 442f),
+                            VectorPoint(920f, 430f),
+                            VectorPoint(1000f, 430f),
+                            VectorPoint(1050f, 442f),
+                            VectorPoint(1024f, 650f),
+                            VectorPoint(896f, 650f)
+                        ),
+                        strokeColorHex = 0xFF0F172A,
+                        fillColorHex = 0xFF1D4ED8,
+                        fillSecondaryColorHex = 0xFF0EA5E9,
+                        fillStyle = FillStyle.GRADIENT,
+                        strokeWidth = 8f,
+                        closed = true
+                    ),
+                    VectorStroke(
+                        id = "st_belt",
+                        shapeKind = ShapeKind.RECT,
+                        points = listOf(VectorPoint(897f, 622f), VectorPoint(1023f, 648f)),
+                        strokeColorHex = 0xFF0F172A,
+                        fillColorHex = 0xFF0F172A,
+                        strokeWidth = 5f,
+                        closed = true
+                    ),
+                    VectorStroke(
+                        id = "st_emblem",
+                        shapeKind = ShapeKind.STAR,
+                        points = listOf(VectorPoint(960f, 522f), VectorPoint(990f, 522f)),
+                        strokeColorHex = 0xFF0F172A,
+                        fillColorHex = 0xFFE5B84B,
+                        strokeWidth = 5f,
+                        closed = true
+                    )
+                )
+            ),
+            StudioLayer(
+                id = "layer_arm_l",
+                name = "Arm_L Vector",
+                type = LayerType.VECTOR,
+                parentGroupId = charGroupId,
+                zDepth = 0.42f,
+                strokes = listOf(
+                    VectorStroke(
+                        id = "st_arm_l",
+                        shapeKind = ShapeKind.POLYGON,
+                        points = listOf(
+                            VectorPoint(1042f, 448f),
+                            VectorPoint(1160f, 488f),
+                            VectorPoint(1148f, 530f),
+                            VectorPoint(1028f, 488f)
+                        ),
+                        strokeColorHex = 0xFF0F172A,
+                        fillColorHex = 0xFF38BDF8,
+                        fillSecondaryColorHex = 0xFF1D4ED8,
+                        fillStyle = FillStyle.GRADIENT,
+                        strokeWidth = 7f,
+                        closed = true
+                    ),
+                    VectorStroke(
+                        id = "st_forearm_l",
+                        shapeKind = ShapeKind.POLYGON,
+                        points = listOf(
+                            VectorPoint(1146f, 488f),
+                            VectorPoint(1235f, 492f),
+                            VectorPoint(1235f, 522f),
+                            VectorPoint(1146f, 526f)
+                        ),
+                        strokeColorHex = 0xFF0F172A,
+                        fillColorHex = 0xFF0EA5E9,
+                        strokeWidth = 6f,
+                        closed = true
+                    )
+                )
+            ),
+            StudioLayer(
+                id = "layer_hand_sw",
+                name = "Hand Switch L",
+                type = LayerType.SWITCH,
+                parentGroupId = charGroupId,
+                zDepth = 0.45f,
+                switchOptions = listOf("Hand_Open", "Hand_Closed", "Hand_Point"),
+                activeSwitchOption = "Hand_Open"
+            ),
+            StudioLayer(
+                id = "layer_head",
+                name = "Head & Hair",
+                type = LayerType.VECTOR,
+                parentGroupId = charGroupId,
+                zDepth = 0.55f,
+                strokes = listOf(
+                    VectorStroke(
+                        id = "st_ear_l",
+                        shapeKind = ShapeKind.ELLIPSE,
+                        points = listOf(VectorPoint(842f, 290f), VectorPoint(874f, 342f)),
+                        strokeColorHex = 0xFF0F172A,
+                        fillColorHex = 0xFFF59E0B,
+                        strokeWidth = 6f,
+                        closed = true
+                    ),
+                    VectorStroke(
+                        id = "st_ear_r",
+                        shapeKind = ShapeKind.ELLIPSE,
+                        points = listOf(VectorPoint(1046f, 290f), VectorPoint(1078f, 342f)),
+                        strokeColorHex = 0xFF0F172A,
+                        fillColorHex = 0xFFF59E0B,
+                        strokeWidth = 6f,
+                        closed = true
+                    ),
                     VectorStroke(
                         id = "st_head",
                         shapeKind = ShapeKind.ELLIPSE,
-                        points = listOf(VectorPoint(860f, 220f), VectorPoint(1060f, 415f)),
+                        points = listOf(VectorPoint(860f, 206f), VectorPoint(1060f, 412f)),
                         strokeColorHex = 0xFF0F172A,
                         fillColorHex = 0xFFFDE68A,
-                        fillSecondaryColorHex = 0xFFF59E0B,
+                        fillSecondaryColorHex = 0xFFFBBF24,
                         fillStyle = FillStyle.GRADIENT,
                         strokeWidth = 8f,
+                        closed = true
+                    ),
+                    VectorStroke(
+                        id = "st_cheek_l",
+                        shapeKind = ShapeKind.ELLIPSE,
+                        points = listOf(VectorPoint(886f, 334f), VectorPoint(916f, 352f)),
+                        strokeColorHex = 0xFFFCA5A5,
+                        fillColorHex = 0xFFFCA5A5,
+                        strokeWidth = 1f,
+                        closed = true
+                    ),
+                    VectorStroke(
+                        id = "st_cheek_r",
+                        shapeKind = ShapeKind.ELLIPSE,
+                        points = listOf(VectorPoint(1004f, 334f), VectorPoint(1034f, 352f)),
+                        strokeColorHex = 0xFFFCA5A5,
+                        fillColorHex = 0xFFFCA5A5,
+                        strokeWidth = 1f,
+                        closed = true
+                    ),
+                    VectorStroke(
+                        id = "st_nose",
+                        shapeKind = ShapeKind.POLYGON,
+                        points = listOf(
+                            VectorPoint(960f, 318f),
+                            VectorPoint(970f, 334f),
+                            VectorPoint(956f, 338f)
+                        ),
+                        strokeColorHex = 0xFF0F172A,
+                        fillColorHex = 0xFFF59E0B,
+                        strokeWidth = 4f,
+                        closed = false
+                    ),
+                    VectorStroke(
+                        id = "st_hair",
+                        shapeKind = ShapeKind.POLYGON,
+                        points = listOf(
+                            VectorPoint(858f, 286f),
+                            VectorPoint(852f, 224f),
+                            VectorPoint(892f, 184f),
+                            VectorPoint(946f, 166f),
+                            VectorPoint(1008f, 174f),
+                            VectorPoint(1056f, 206f),
+                            VectorPoint(1064f, 286f),
+                            VectorPoint(1036f, 244f),
+                            VectorPoint(990f, 228f),
+                            VectorPoint(946f, 246f),
+                            VectorPoint(912f, 226f),
+                            VectorPoint(880f, 248f)
+                        ),
+                        strokeColorHex = 0xFF0F172A,
+                        fillColorHex = 0xFF1E293B,
+                        fillSecondaryColorHex = 0xFF334155,
+                        fillStyle = FillStyle.GRADIENT,
+                        strokeWidth = 7f,
                         closed = true
                     ),
                     VectorStroke(
@@ -646,60 +923,6 @@ object SceneSerializer {
                 activeSwitchOption = Phoneme.REST.code
             ),
             StudioLayer(
-                id = "layer_hand_sw",
-                name = "Hand Switch L",
-                type = LayerType.SWITCH,
-                parentGroupId = charGroupId,
-                zDepth = 0.6f,
-                switchOptions = listOf("Hand_Open", "Hand_Closed", "Hand_Point"),
-                activeSwitchOption = "Hand_Open"
-            ),
-            StudioLayer(
-                id = "layer_arm_l",
-                name = "Arm_L Vector",
-                type = LayerType.VECTOR,
-                parentGroupId = charGroupId,
-                zDepth = 0.4f,
-                strokes = listOf(
-                    VectorStroke(
-                        id = "st_arm_l",
-                        shapeKind = ShapeKind.RECT,
-                        points = listOf(VectorPoint(1035f, 445f), VectorPoint(1190f, 495f)),
-                        strokeColorHex = 0xFF0F172A,
-                        fillColorHex = 0xFF38BDF8,
-                        strokeWidth = 7f,
-                        closed = true
-                    )
-                )
-            ),
-            StudioLayer(
-                id = "layer_legs",
-                name = "Legs Vector",
-                type = LayerType.VECTOR,
-                parentGroupId = charGroupId,
-                zDepth = 0.1f,
-                strokes = listOf(
-                    VectorStroke(
-                        id = "st_leg_l",
-                        shapeKind = ShapeKind.RECT,
-                        points = listOf(VectorPoint(905f, 650f), VectorPoint(950f, 865f)),
-                        strokeColorHex = 0xFF0F172A,
-                        fillColorHex = 0xFF334155,
-                        strokeWidth = 7f,
-                        closed = true
-                    ),
-                    VectorStroke(
-                        id = "st_leg_r",
-                        shapeKind = ShapeKind.RECT,
-                        points = listOf(VectorPoint(970f, 650f), VectorPoint(1015f, 865f)),
-                        strokeColorHex = 0xFF0F172A,
-                        fillColorHex = 0xFF1E293B,
-                        strokeWidth = 7f,
-                        closed = true
-                    )
-                )
-            ),
-            StudioLayer(
                 id = "layer_fx",
                 name = "Magic Sparkles",
                 type = LayerType.PARTICLE,
@@ -715,18 +938,19 @@ object SceneSerializer {
         )
 
         val bones = listOf(
-            BoneItem("bone_root", "Root", null, 960f, 650f, 95f, -90f, 1.4f, isPin = true),
+            BoneItem("bone_root", "Root", null, 960f, 645f, 90f, -90f, 1.4f, isPin = true),
             BoneItem("bone_spine", "Spine", "bone_root", 960f, 640f, 195f, -90f, 1.3f, boundLayerId = "layer_torso"),
-            BoneItem("bone_head", "Head", "bone_spine", 960f, 445f, 165f, -90f, 1.2f, boundLayerId = "layer_head"),
-            BoneItem("bone_arm_l", "Arm_L", "bone_spine", 1035f, 465f, 120f, 20f, 1.0f, constraintEnabled = true, minAngleDeg = -60f, maxAngleDeg = 120f, boundLayerId = "layer_arm_l"),
-            BoneItem("bone_elbow_l", "Elbow_L", "bone_arm_l", 1145f, 505f, 105f, 0f, 0.9f, constraintEnabled = true, minAngleDeg = 0f, maxAngleDeg = 150f, boundLayerId = "layer_hand_sw"),
-            BoneItem("bone_arm_r", "Arm_R", "bone_spine", 885f, 465f, 120f, 155f, 1.0f),
-            BoneItem("bone_leg_l", "Leg_L", "bone_root", 928f, 650f, 115f, 92f, 1.0f, boundLayerId = "layer_legs"),
-            BoneItem("bone_knee_l", "Knee_L", "bone_leg_l", 925f, 765f, 105f, 90f, 0.9f, constraintEnabled = true, minAngleDeg = 0f, maxAngleDeg = 140f),
-            BoneItem("bone_leg_r", "Leg_R", "bone_root", 992f, 650f, 115f, 88f, 1.0f),
-            BoneItem("bone_sw_action", "SW_Action", null, 1380f, 270f, 110f, 0f, 1.0f, constraintEnabled = true, minAngleDeg = 0f, maxAngleDeg = 180f),
-            BoneItem("bone_sw_mouth", "SW_Mouth", null, 1380f, 440f, 110f, 0f, 1.0f, constraintEnabled = true, minAngleDeg = 0f, maxAngleDeg = 180f),
-            BoneItem("bone_sw_eye", "SW_Eye", null, 1380f, 610f, 110f, 0f, 1.0f, constraintEnabled = true, minAngleDeg = 0f, maxAngleDeg = 180f)
+            BoneItem("bone_head", "Head", "bone_spine", 960f, 445f, 175f, -90f, 1.2f, boundLayerId = "layer_head"),
+            BoneItem("bone_arm_l", "Arm_L", "bone_spine", 1038f, 464f, 115f, 24f, 1.0f, constraintEnabled = true, minAngleDeg = -60f, maxAngleDeg = 120f, boundLayerId = "layer_arm_l"),
+            BoneItem("bone_elbow_l", "Elbow_L", "bone_arm_l", 1142f, 508f, 95f, 6f, 0.9f, constraintEnabled = true, minAngleDeg = 0f, maxAngleDeg = 150f, boundLayerId = "layer_hand_sw"),
+            BoneItem("bone_arm_r", "Arm_R", "bone_spine", 878f, 464f, 130f, 142f, 1.0f, boundLayerId = "layer_arm_r"),
+            BoneItem("bone_leg_l", "Leg_L", "bone_root", 928f, 648f, 115f, 92f, 1.0f, boundLayerId = "layer_leg_l"),
+            BoneItem("bone_knee_l", "Knee_L", "bone_leg_l", 925f, 763f, 105f, 90f, 0.9f, constraintEnabled = true, minAngleDeg = 0f, maxAngleDeg = 140f),
+            BoneItem("bone_leg_r", "Leg_R", "bone_root", 992f, 648f, 115f, 88f, 1.0f, boundLayerId = "layer_leg_r"),
+            BoneItem("bone_sw_action", "SW_Action", null, 1380f, 210f, 100f, 0f, 1.0f, constraintEnabled = true, minAngleDeg = 0f, maxAngleDeg = 180f),
+            BoneItem("bone_sw_head_turn", "SW_HeadTurn", null, 1380f, 380f, 100f, 90f, 1.0f, constraintEnabled = true, minAngleDeg = 0f, maxAngleDeg = 180f),
+            BoneItem("bone_sw_mouth", "SW_Mouth", null, 1380f, 550f, 100f, 0f, 1.0f, constraintEnabled = true, minAngleDeg = 0f, maxAngleDeg = 180f),
+            BoneItem("bone_sw_eye", "SW_Eye", null, 1380f, 720f, 100f, 0f, 1.0f, constraintEnabled = true, minAngleDeg = 0f, maxAngleDeg = 180f)
         )
 
         val smartBones = listOf(
@@ -740,6 +964,17 @@ object SceneSerializer {
                 targetDescription = "Rotate bone to switch Action (Off/Idle/Walk/Run/Jump/Talk/Blink)",
                 switchTarget = BoneSwitchTarget.ACTION,
                 switchStates = listOf("Off", "Idle", "Walk", "Run", "Jump", "Talk", "Blink")
+            ),
+            SmartBoneAction(
+                id = "sb_sw_head_turn",
+                name = "Head Turn Switch",
+                boneId = "bone_sw_head_turn",
+                minAngleDeg = 0f,
+                maxAngleDeg = 180f,
+                currentValue = 0.5f,
+                targetDescription = "Rotate bone to turn head (Left_90 / Left_45 / Center / Right_45 / Right_90)",
+                switchTarget = BoneSwitchTarget.HEAD_TURN,
+                switchStates = listOf("Left_90", "Left_45", "Center", "Right_45", "Right_90")
             ),
             SmartBoneAction(
                 id = "sb_sw_mouth",
@@ -771,12 +1006,12 @@ object SceneSerializer {
         )
 
         val keyframes = listOf(
-            Keyframe("kf_1", 0, TrackKind.BONE, "bone_arm_l", EasingType.EASE_IN_OUT, angleDeg = 20f),
-            Keyframe("kf_2", 24, TrackKind.BONE, "bone_arm_l", EasingType.EASE_IN_OUT, angleDeg = -35f),
-            Keyframe("kf_3", 48, TrackKind.BONE, "bone_arm_l", EasingType.EASE_IN_OUT, angleDeg = 20f),
-            Keyframe("kf_4", 0, TrackKind.BONE, "bone_elbow_l", EasingType.EASE_IN_OUT, angleDeg = 15f),
-            Keyframe("kf_5", 24, TrackKind.BONE, "bone_elbow_l", EasingType.EASE_IN_OUT, angleDeg = 85f),
-            Keyframe("kf_6", 48, TrackKind.BONE, "bone_elbow_l", EasingType.EASE_IN_OUT, angleDeg = 15f),
+            Keyframe("kf_1", 0, TrackKind.BONE, "bone_arm_l", EasingType.EASE_IN_OUT, angleDeg = 24f),
+            Keyframe("kf_2", 24, TrackKind.BONE, "bone_arm_l", EasingType.EASE_IN_OUT, angleDeg = -32f),
+            Keyframe("kf_3", 48, TrackKind.BONE, "bone_arm_l", EasingType.EASE_IN_OUT, angleDeg = 24f),
+            Keyframe("kf_4", 0, TrackKind.BONE, "bone_elbow_l", EasingType.EASE_IN_OUT, angleDeg = 10f),
+            Keyframe("kf_5", 24, TrackKind.BONE, "bone_elbow_l", EasingType.EASE_IN_OUT, angleDeg = 78f),
+            Keyframe("kf_6", 48, TrackKind.BONE, "bone_elbow_l", EasingType.EASE_IN_OUT, angleDeg = 10f),
             Keyframe("kf_7", 0, TrackKind.CAMERA, "camera", EasingType.EASE_IN_OUT, cameraZoom = 1.0f, cameraPanX = 0f, cameraPanY = 0f, cameraOrbit = 0f, cameraRoll = 0f),
             Keyframe("kf_8", 60, TrackKind.CAMERA, "camera", EasingType.EASE_IN_OUT, cameraZoom = 1.18f, cameraPanX = 25f, cameraPanY = -12f, cameraOrbit = 6f, cameraRoll = 0f),
             Keyframe("kf_9", 120, TrackKind.CAMERA, "camera", EasingType.EASE_IN_OUT, cameraZoom = 1.0f, cameraPanX = 0f, cameraPanY = 0f, cameraOrbit = 0f, cameraRoll = 0f),
@@ -827,5 +1062,12 @@ object SceneSerializer {
                 LipSyncSegment(48, Phoneme.REST)
             )
         )
+    }
+
+    fun isLegacyStarterRig(scene: StudioScene): Boolean {
+        val hasOldLegsLayer = scene.layers.any { it.id == "layer_legs" }
+        val hasNewRightArm = scene.layers.any { it.id == "layer_arm_r" }
+        val hasNewHair = scene.layers.flatMap { it.strokes }.any { it.id == "st_hair" }
+        return hasOldLegsLayer && !hasNewRightArm && !hasNewHair
     }
 }

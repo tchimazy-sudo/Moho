@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
 import kotlin.math.atan2
@@ -64,7 +65,14 @@ enum class StudioDialog {
     CREATE_SMART_BONE,
     ADD_ACTION,
     TEXT_TOOL,
-    TIMELINE_RANGE
+    TIMELINE_RANGE,
+    COLOR_PICKER
+}
+
+enum class ColorPickerTarget(val label: String) {
+    FILL("Fill Color"),
+    STROKE("Stroke Color"),
+    FILL_SECONDARY("Gradient 2nd")
 }
 
 enum class SelectTargetMode(val label: String) {
@@ -107,6 +115,11 @@ data class StudioUiState(
     val strokeColorHex: Long = 0xFF0F172A,
     val fillColorHex: Long = 0xFF38BDF8,
     val fillSecondaryColorHex: Long = 0xFFE5B84B,
+    val colorPickerTarget: ColorPickerTarget = ColorPickerTarget.FILL,
+    val recentColors: List<Long> = listOf(
+        0xFF38BDF8, 0xFFE5B84B, 0xFFEF4444, 0xFF10B981,
+        0xFFA855F7, 0xFFF97316, 0xFFEC4899, 0xFF0F172A, 0xFFFFFFFF
+    ),
     val strokeWidth: Float = 8f,
     val smoothness: Float = 5f,
     val lineCapRound: Boolean = true,
@@ -176,12 +189,23 @@ class StudioViewModel(
     init {
         viewModelScope.launch {
             val rawLoaded = repository.ensureSeeded()
-            val loaded = if (rawLoaded.templateId != "blank" &&
-                rawLoaded.bones.isNotEmpty() &&
-                rawLoaded.smartBones.none { it.switchTarget != BoneSwitchTarget.NONE }
-            ) {
-                ensureCharacterBoneSwitches(rawLoaded)
+            val upgraded = if (SceneSerializer.isLegacyStarterRig(rawLoaded)) {
+                val remade = SceneSerializer.createStarterScene(
+                    templateId = rawLoaded.templateId,
+                    title = rawLoaded.title
+                ).copy(
+                    projectId = rawLoaded.projectId,
+                    startFrame = rawLoaded.startFrame,
+                    totalFrames = rawLoaded.totalFrames,
+                    fps = rawLoaded.fps,
+                    infiniteExtend = rawLoaded.infiniteExtend
+                )
+                repository.saveScene(remade)
+                remade
             } else rawLoaded
+            val loaded = if (upgraded.templateId != "blank" && upgraded.bones.isNotEmpty()) {
+                ensureCharacterBoneSwitches(upgraded)
+            } else upgraded
             _uiState.update {
                 it.copy(
                     scene = loaded,
@@ -605,6 +629,7 @@ class StudioViewModel(
 
     // View & Stage Toggles
     fun setStageTransform(zoom: Float, panX: Float, panY: Float) {
+        if (!zoom.isFinite() || !panX.isFinite() || !panY.isFinite()) return
         _uiState.update {
             it.copy(
                 stageZoom = zoom.coerceIn(0.35f, 4.0f),
@@ -615,6 +640,7 @@ class StudioViewModel(
     }
 
     fun zoomBy(factor: Float) {
+        if (!factor.isFinite() || factor <= 0f) return
         _uiState.update {
             it.copy(stageZoom = (it.stageZoom * factor).coerceIn(0.35f, 4.0f))
         }
@@ -776,37 +802,88 @@ class StudioViewModel(
             })
         }
     }
-    fun setStrokeColor(hex: Long) = _uiState.update { it.copy(strokeColorHex = hex) }
-    fun setFillColor(hex: Long) = _uiState.update { it.copy(fillColorHex = hex) }
-    fun setFillSecondaryColor(hex: Long) = _uiState.update { it.copy(fillSecondaryColorHex = hex) }
+    fun setStrokeColor(hex: Long) = _uiState.update {
+        val nextRecent = (listOf(hex) + it.recentColors.filterNot { c -> c == hex }).take(16)
+        it.copy(strokeColorHex = hex, recentColors = nextRecent)
+    }
+    fun setFillColor(hex: Long) = _uiState.update {
+        val nextRecent = (listOf(hex) + it.recentColors.filterNot { c -> c == hex }).take(16)
+        it.copy(fillColorHex = hex, recentColors = nextRecent)
+    }
+    fun setFillSecondaryColor(hex: Long) = _uiState.update {
+        val nextRecent = (listOf(hex) + it.recentColors.filterNot { c -> c == hex }).take(16)
+        it.copy(fillSecondaryColorHex = hex, recentColors = nextRecent)
+    }
+
+    fun openColorPicker(target: ColorPickerTarget = ColorPickerTarget.FILL) {
+        _uiState.update { it.copy(colorPickerTarget = target, activeDialog = StudioDialog.COLOR_PICKER) }
+    }
+
+    fun applyPickedColor(target: ColorPickerTarget, hex: Long, applyToSelectedShapes: Boolean = false) {
+        _uiState.update { st ->
+            val nextRecent = (listOf(hex) + st.recentColors.filterNot { c -> c == hex }).take(16)
+            when (target) {
+                ColorPickerTarget.FILL -> st.copy(fillColorHex = hex, recentColors = nextRecent)
+                ColorPickerTarget.STROKE -> st.copy(strokeColorHex = hex, recentColors = nextRecent)
+                ColorPickerTarget.FILL_SECONDARY -> st.copy(fillSecondaryColorHex = hex, recentColors = nextRecent)
+            }
+        }
+        if (applyToSelectedShapes) {
+            val st = _uiState.value
+            val targetIds = st.selectedStrokeIds.ifEmpty { listOfNotNull(st.selectedStrokeId).toSet() }
+            if (targetIds.isNotEmpty()) {
+                pushSceneUpdate("Updated ${target.label}") { sc ->
+                    sc.copy(layers = sc.layers.map { l ->
+                        if (l.locked || l.type != LayerType.VECTOR) l
+                        else l.copy(strokes = l.strokes.map { s ->
+                            if (s.id !in targetIds) s
+                            else when (target) {
+                                ColorPickerTarget.FILL -> s.copy(fillColorHex = hex)
+                                ColorPickerTarget.STROKE -> s.copy(strokeColorHex = hex)
+                                ColorPickerTarget.FILL_SECONDARY -> s.copy(fillSecondaryColorHex = hex)
+                            }
+                        })
+                    })
+                }
+            }
+        }
+    }
+
     fun setStrokeWidth(w: Float) = _uiState.update { it.copy(strokeWidth = w.coerceIn(1f, 50f)) }
     fun setSmoothness(s: Float) = _uiState.update { it.copy(smoothness = s.coerceIn(0f, 10f)) }
     fun toggleLineCapRound() = _uiState.update { it.copy(lineCapRound = !it.lineCapRound) }
 
     fun addVectorStroke(stroke: VectorStroke) {
-        val layerId = _uiState.value.selectedLayerId ?: return
-        val targetLayer = _uiState.value.scene.layers.firstOrNull { it.id == layerId }
+        val cleanPoints = stroke.points.filter { it.x.isFinite() && it.y.isFinite() }
+        if (cleanPoints.isEmpty()) return
+        val safeStroke = stroke.copy(
+            points = cleanPoints,
+            strokeWidth = stroke.strokeWidth.coerceIn(1f, 80f)
+        )
+        val layerId = _uiState.value.selectedLayerId
+        val targetLayer = layerId?.let { id -> _uiState.value.scene.layers.firstOrNull { it.id == id } }
         if (targetLayer == null || targetLayer.locked || targetLayer.type != LayerType.VECTOR) {
             // Auto-create or pick first unlocked vector layer
             val unlocked = _uiState.value.scene.layers.firstOrNull { !it.locked && it.type == LayerType.VECTOR }
             if (unlocked == null) {
-                val newLayer = StudioLayer(id = UUID.randomUUID().toString(), name = "Vector Layer", type = LayerType.VECTOR, strokes = listOf(stroke))
+                val newLayer = StudioLayer(id = UUID.randomUUID().toString(), name = "Vector Layer", type = LayerType.VECTOR, strokes = listOf(safeStroke))
                 pushSceneUpdate("Created Vector Layer") { sc -> sc.copy(layers = sc.layers + newLayer) }
                 _uiState.update { it.copy(selectedLayerId = newLayer.id) }
             } else {
                 pushSceneUpdate { sc ->
-                    sc.copy(layers = sc.layers.map { if (it.id == unlocked.id) it.copy(strokes = it.strokes + stroke) else it })
+                    sc.copy(layers = sc.layers.map { if (it.id == unlocked.id) it.copy(strokes = it.strokes + safeStroke) else it })
                 }
                 _uiState.update { it.copy(selectedLayerId = unlocked.id) }
             }
             return
         }
         pushSceneUpdate { sc ->
-            sc.copy(layers = sc.layers.map { if (it.id == layerId) it.copy(strokes = it.strokes + stroke) else it })
+            sc.copy(layers = sc.layers.map { if (it.id == layerId) it.copy(strokes = it.strokes + safeStroke) else it })
         }
     }
 
     fun requestTextPlacement(x: Float, y: Float) {
+        if (!x.isFinite() || !y.isFinite()) return
         _uiState.update { it.copy(pendingTextPos = x to y, activeDialog = StudioDialog.TEXT_TOOL) }
     }
 
@@ -828,6 +905,7 @@ class StudioViewModel(
     }
 
     fun eraseNearPoint(stageX: Float, stageY: Float) {
+        if (!stageX.isFinite() || !stageY.isFinite()) return
         val layerId = _uiState.value.selectedLayerId ?: return
         val layer = _uiState.value.scene.layers.firstOrNull { it.id == layerId } ?: return
         if (layer.locked) return
@@ -835,7 +913,7 @@ class StudioViewModel(
             stroke.points.any { hypot(it.x - stageX, it.y - stageY) < 42f }
         }
         if (remaining.size != layer.strokes.size) {
-            pushSceneUpdate("Erased stroke") { sc ->
+            updateSceneLive("Erased stroke") { sc ->
                 sc.copy(layers = sc.layers.map { if (it.id == layerId) it.copy(strokes = remaining) else it })
             }
         }
@@ -2111,7 +2189,7 @@ class StudioViewModel(
             sc.copy(bones = sc.bones.map { b ->
                 if (b.id != boneId) b else {
                     val safeMin = minOf(minDeg, maxDeg)
-                    val safeMax = maxOf(minDeg, maxDeg)
+                    val safeMax = maxOf(minDeg, maxDeg).coerceAtLeast(safeMin + 1f)
                     val clampedAngle = if (enabled) b.angleDeg.coerceIn(safeMin, safeMax) else b.angleDeg
                     b.copy(constraintEnabled = enabled, minAngleDeg = safeMin, maxAngleDeg = safeMax, angleDeg = clampedAngle)
                 }
@@ -2121,6 +2199,17 @@ class StudioViewModel(
 
     fun reparentBone(boneId: String, newParentId: String?) {
         if (boneId == newParentId) return
+        val bonesById = _uiState.value.scene.bones.associateBy { it.id }
+        var cursor = newParentId
+        val visited = mutableSetOf<String>()
+        while (cursor != null && cursor !in visited) {
+            if (cursor == boneId) {
+                _uiState.update { it.copy(statusMessage = "Cannot reparent bone to its own descendant") }
+                return
+            }
+            visited.add(cursor)
+            cursor = bonesById[cursor]?.parentId
+        }
         pushSceneUpdate("Reparented bone") { sc ->
             sc.copy(bones = sc.bones.map { if (it.id == boneId) it.copy(parentId = newParentId) else it })
         }
@@ -2506,8 +2595,8 @@ class StudioViewModel(
                 name = "SW_Action",
                 parentId = null,
                 startX = 1380f,
-                startY = 270f,
-                length = 110f,
+                startY = 210f,
+                length = 100f,
                 angleDeg = 0f,
                 strength = 1.0f,
                 constraintEnabled = true,
@@ -2528,14 +2617,41 @@ class StudioViewModel(
             )
         }
 
+        if (smartBones.none { it.switchTarget == BoneSwitchTarget.HEAD_TURN }) {
+            val headTurnBone = bones.firstOrNull { it.id == "bone_sw_head_turn" } ?: BoneItem(
+                id = "bone_sw_head_turn",
+                name = "SW_HeadTurn",
+                parentId = null,
+                startX = 1380f,
+                startY = 380f,
+                length = 100f,
+                angleDeg = 90f,
+                strength = 1.0f,
+                constraintEnabled = true,
+                minAngleDeg = 0f,
+                maxAngleDeg = 180f
+            ).also { bones = bones + it }
+            smartBones = smartBones + SmartBoneAction(
+                id = "sb_sw_head_turn",
+                name = "Head Turn Switch",
+                boneId = headTurnBone.id,
+                minAngleDeg = 0f,
+                maxAngleDeg = 180f,
+                currentValue = 0.5f,
+                targetDescription = "Rotate bone to turn head (Left_90 / Left_45 / Center / Right_45 / Right_90)",
+                switchTarget = BoneSwitchTarget.HEAD_TURN,
+                switchStates = listOf("Left_90", "Left_45", "Center", "Right_45", "Right_90")
+            )
+        }
+
         if (smartBones.none { it.switchTarget == BoneSwitchTarget.MOUTH_SYNC }) {
             val mouthBone = bones.firstOrNull { it.id == "bone_sw_mouth" } ?: BoneItem(
                 id = "bone_sw_mouth",
                 name = "SW_Mouth",
                 parentId = null,
                 startX = 1380f,
-                startY = 440f,
-                length = 110f,
+                startY = 550f,
+                length = 100f,
                 angleDeg = 0f,
                 strength = 1.0f,
                 constraintEnabled = true,
@@ -2562,8 +2678,8 @@ class StudioViewModel(
                 name = "SW_Eye",
                 parentId = null,
                 startX = 1380f,
-                startY = 610f,
-                length = 110f,
+                startY = 720f,
+                length = 100f,
                 angleDeg = 0f,
                 strength = 1.0f,
                 constraintEnabled = true,
@@ -2588,8 +2704,29 @@ class StudioViewModel(
     }
 
     fun setupCharacterBoneSwitches() {
-        pushSceneUpdate("Action, Mouth Sync & Eye Bone Switches Ready") { sc ->
+        pushSceneUpdate("Action, Head Turn, Mouth & Eye Switches Ready") { sc ->
             ensureCharacterBoneSwitches(sc)
+        }
+    }
+
+    fun remakeHeroRig() {
+        val cur = _uiState.value.scene
+        val fresh = SceneSerializer.createStarterScene(
+            templateId = if (cur.templateId == "blank") "hero_rig" else cur.templateId,
+            title = cur.title
+        ).copy(
+            projectId = cur.projectId,
+            startFrame = cur.startFrame,
+            totalFrames = cur.totalFrames,
+            fps = cur.fps,
+            infiniteExtend = cur.infiniteExtend
+        )
+        pushSceneUpdate("Remade Hero Character Rig with Head Turn Switch") { fresh }
+        _uiState.update {
+            it.copy(
+                selectedLayerId = "layer_head",
+                selectedBoneId = "bone_sw_head_turn"
+            )
         }
     }
 
@@ -2618,10 +2755,11 @@ class StudioViewModel(
             boneId = boneId,
             minAngleDeg = safeMin,
             maxAngleDeg = safeMax,
-            currentValue = 0f,
+            currentValue = if (switchTarget == BoneSwitchTarget.HEAD_TURN) 0.5f else 0f,
             targetDescription = when (switchTarget) {
                 BoneSwitchTarget.NONE -> "Point movement + Layer visibility + Mouth shape"
                 BoneSwitchTarget.ACTION -> "Bone Switch controlling character Action"
+                BoneSwitchTarget.HEAD_TURN -> "Bone Switch controlling 2.5D Head Turn"
                 BoneSwitchTarget.MOUTH_SYNC -> "Bone Switch controlling Mouth Sync phonemes"
                 BoneSwitchTarget.EYE -> "Bone Switch controlling Eye state & blink"
                 BoneSwitchTarget.SWITCH_LAYER -> "Bone Switch controlling Switch Layer"
@@ -2989,57 +3127,83 @@ class StudioViewModel(
 
     fun togglePlayPause() {
         val nextPlaying = !_uiState.value.isPlaying
+        playbackJob?.cancel()
         if (nextPlaying) {
             val st = _uiState.value
             val startF = st.scene.startFrame.coerceAtLeast(0)
             val endF = st.scene.totalFrames.coerceAtLeast(startF + 1)
-            val startAt = if (st.currentFrame < startF || (!st.isLooping && !st.scene.infiniteExtend && st.currentFrame >= endF)) {
+            val startAt = if (st.currentFrame < startF || (!st.scene.infiniteExtend && st.currentFrame >= endF)) {
                 startF
             } else {
                 st.currentFrame
             }
             _uiState.update { it.copy(isPlaying = true, currentFrame = startAt) }
+            playbackJob = viewModelScope.launch {
+                var lastNano = System.nanoTime()
+                var accumMs = 0.0
+                while (isActive && _uiState.value.isPlaying) {
+                    val curState = _uiState.value
+                    val fps = curState.scene.fps.coerceIn(1, 120)
+                    val speed = curState.playbackSpeed.coerceIn(0.25f, 4f)
+                    val frameStepMs = (1000.0 / fps) / speed
+
+                    delay(16L)
+                    if (!isActive || !_uiState.value.isPlaying) break
+
+                    val nowNano = System.nanoTime()
+                    val elapsedMs = ((nowNano - lastNano) / 1_000_000.0).coerceIn(0.0, 250.0)
+                    lastNano = nowNano
+                    accumMs += elapsedMs
+
+                    val steps = (accumMs / frameStepMs).toInt().coerceAtMost(8)
+                    if (steps <= 0) continue
+                    accumMs -= steps * frameStepMs
+
+                    val liveState = _uiState.value
+                    val cur = liveState.currentFrame
+                    val sStart = liveState.scene.startFrame.coerceAtLeast(0)
+                    val sEnd = liveState.scene.totalFrames.coerceAtLeast(sStart + 1)
+                    var nextF = cur + steps
+                    var stopNow = false
+
+                    if (nextF > sEnd) {
+                        if (liveState.scene.infiniteExtend) {
+                            // Keep extending timeline seamlessly
+                        } else if (liveState.isLooping) {
+                            val span = (sEnd - sStart + 1).coerceAtLeast(1)
+                            nextF = sStart + ((nextF - sStart) % span)
+                        } else {
+                            nextF = sEnd
+                            stopNow = true
+                        }
+                    }
+
+                    // Fire any audio SFX clips crossed during playback
+                    liveState.scene.audioClips.forEach { clip ->
+                        val sfx = clip.sfxType?.let { runCatching { OfflineSfx.valueOf(it) }.getOrNull() }
+                        if (sfx != null && clip.startFrame in (cur + 1)..nextF) {
+                            launch { OfflineAudioEngine.playSfx(sfx) }
+                        }
+                    }
+
+                    _uiState.update { stNow ->
+                        val updatedScene = if (stNow.scene.infiniteExtend && nextF > stNow.scene.totalFrames) {
+                            stNow.scene.copy(totalFrames = nextF)
+                        } else stNow.scene
+                        stNow.copy(
+                            scene = updatedScene,
+                            currentFrame = nextF.coerceAtLeast(sStart),
+                            physicsTick = stNow.physicsTick + steps,
+                            isPlaying = if (stopNow) false else stNow.isPlaying,
+                            playingActionId = if (stopNow) null else stNow.playingActionId
+                        )
+                    }
+                    if (stopNow) break
+                }
+            }
         } else {
             _uiState.update { it.copy(isPlaying = false) }
             scheduleAutoSave(_uiState.value.scene)
-        }
-        playbackJob?.cancel()
-        if (nextPlaying) {
-            playbackJob = viewModelScope.launch {
-                while (_uiState.value.isPlaying) {
-                    val state = _uiState.value
-                    val fps = state.scene.fps.coerceAtLeast(1)
-                    val delayMs = ((1000f / fps) / state.playbackSpeed).toLong().coerceAtLeast(16L)
-                    delay(delayMs)
-                    val curState = _uiState.value
-                    val cur = curState.currentFrame
-                    val startF = curState.scene.startFrame.coerceAtLeast(0)
-                    val endF = curState.scene.totalFrames.coerceAtLeast(startF + 1)
-                    if (cur >= endF) {
-                        if (curState.scene.infiniteExtend) {
-                            val nextF = cur + 1
-                            _uiState.update {
-                                it.copy(
-                                    currentFrame = nextF,
-                                    physicsTick = it.physicsTick + 1,
-                                    scene = it.scene.copy(totalFrames = nextF)
-                                )
-                            }
-                        } else if (curState.isLooping) {
-                            _uiState.update { it.copy(currentFrame = startF, physicsTick = it.physicsTick + 1) }
-                        } else {
-                            _uiState.update { it.copy(isPlaying = false, playingActionId = null) }
-                        }
-                    } else {
-                        _uiState.update {
-                            it.copy(
-                                currentFrame = (cur + 1).coerceAtLeast(startF),
-                                physicsTick = it.physicsTick + 1
-                            )
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -3138,10 +3302,7 @@ class StudioViewModel(
     fun loadProject(id: String) {
         viewModelScope.launch {
             val rawLoaded = repository.loadSceneById(id) ?: return@launch
-            val loaded = if (rawLoaded.templateId != "blank" &&
-                rawLoaded.bones.isNotEmpty() &&
-                rawLoaded.smartBones.none { it.switchTarget != BoneSwitchTarget.NONE }
-            ) {
+            val loaded = if (rawLoaded.templateId != "blank" && rawLoaded.bones.isNotEmpty()) {
                 ensureCharacterBoneSwitches(rawLoaded)
             } else rawLoaded
             undoStack.clear()

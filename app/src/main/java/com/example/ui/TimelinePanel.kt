@@ -46,6 +46,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -109,12 +112,11 @@ fun TimelinePanel(
             .border(1.dp, StudioBorderSubtle)
             .testTag("timeline_panel")
     ) {
-        // Transport & Controls Row
+        // Transport & Controls Row (Play/Pause pinned left so it is always visible & tappable)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(StudioPanelSurface)
-                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 6.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -127,65 +129,6 @@ fun TimelinePanel(
                 )
             }
 
-            Surface(
-                color = StudioObsidian,
-                shape = RoundedCornerShape(6.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, ProGold.copy(alpha = 0.5f)),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .clickable { viewModel.openDialog(StudioDialog.TIMELINE_RANGE) }
-                    .testTag("tl_range_pill")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Schedule,
-                        contentDescription = "Set Start and End Time",
-                        tint = ProGold,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = String.format(
-                            Locale.US,
-                            "F%03d [%d..%d] • %.1fs/%.1fs • %dfps",
-                            state.currentFrame,
-                            startFrame,
-                            endFrame,
-                            currentSec,
-                            endSec,
-                            fps
-                        ),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontFamily = MonoFontFamily),
-                        color = ProGoldBright
-                    )
-                }
-            }
-
-            TimelineTextPill(
-                label = "Start/End",
-                active = startFrame > 0 || endFrame != 120,
-                testTag = "tl_start_end_button"
-            ) {
-                viewModel.openDialog(StudioDialog.TIMELINE_RANGE)
-            }
-
-            TimelineTextPill(
-                label = "∞",
-                active = scene.infiniteExtend,
-                testTag = "tl_infinite_toggle"
-            ) {
-                viewModel.toggleInfiniteTimeline()
-            }
-
-            IconButton(onClick = { viewModel.firstFrame() }, modifier = Modifier.size(48.dp).testTag("tl_first")) {
-                Icon(Icons.Default.SkipPrevious, contentDescription = "First Frame", tint = TextPrimary)
-            }
-            IconButton(onClick = { viewModel.prevKey() }, modifier = Modifier.size(48.dp).testTag("tl_prev_key")) {
-                Icon(Icons.Default.FastRewind, contentDescription = "Prev Key", tint = TextPrimary)
-            }
             IconButton(
                 onClick = { viewModel.togglePlayPause() },
                 modifier = Modifier
@@ -200,40 +143,108 @@ fun TimelinePanel(
                     tint = if (state.isPlaying) Color.White else StudioObsidian
                 )
             }
-            IconButton(onClick = { viewModel.nextKey() }, modifier = Modifier.size(48.dp).testTag("tl_next_key")) {
-                Icon(Icons.Default.FastForward, contentDescription = "Next Key", tint = TextPrimary)
-            }
-            IconButton(onClick = { viewModel.lastFrame() }, modifier = Modifier.size(48.dp).testTag("tl_last")) {
-                Icon(Icons.Default.SkipNext, contentDescription = "Last Frame", tint = TextPrimary)
-            }
-            IconButton(onClick = { viewModel.toggleLoop() }, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Default.Loop, contentDescription = "Loop", tint = if (state.isLooping) ProGold else TextSecondary)
-            }
 
-            TimelineTextPill("${state.playbackSpeed}x", active = state.playbackSpeed != 1f) {
-                viewModel.cyclePlaybackSpeed()
-            }
-            TimelineTextPill("Onion", active = state.onionSkinEnabled) {
-                viewModel.toggleOnionSkin()
-            }
-            TimelineTextPill("AutoKey", active = state.autoKeyframeEnabled) {
-                viewModel.toggleAutoKeyframe()
-            }
-            TimelineTextPill("-", active = false, testTag = "tl_zoom_out") {
-                viewModel.zoomTimelineBy(0.6f)
-            }
-            TimelineTextPill(
-                label = if (state.timelineZoom <= 1.01f) "Fit" else "${state.timelineZoom.roundToInt()}x",
-                active = state.timelineZoom > 1.01f,
-                testTag = "tl_zoom_fit"
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                viewModel.resetTimelineZoom()
-            }
-            TimelineTextPill("+", active = false, testTag = "tl_zoom_in") {
-                viewModel.zoomTimelineBy(1.65f)
-            }
-            IconButton(onClick = { viewModel.addManualKeyframeAtCurrentFrame() }, modifier = Modifier.size(48.dp).testTag("tl_add_key")) {
-                Icon(Icons.Default.Add, contentDescription = "Add Keyframe", tint = VectorCyan)
+                Surface(
+                    color = StudioObsidian,
+                    shape = RoundedCornerShape(6.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, ProGold.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clickable { viewModel.openDialog(StudioDialog.TIMELINE_RANGE) }
+                        .testTag("tl_range_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Schedule,
+                            contentDescription = "Set Start and End Time",
+                            tint = ProGold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "F%03d [%d..%d] • %.1fs/%.1fs • %dfps",
+                                state.currentFrame,
+                                startFrame,
+                                endFrame,
+                                currentSec,
+                                endSec,
+                                fps
+                            ),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontFamily = MonoFontFamily),
+                            color = ProGoldBright
+                        )
+                    }
+                }
+
+                TimelineTextPill(
+                    label = "Start/End",
+                    active = startFrame > 0 || endFrame != 120,
+                    testTag = "tl_start_end_button"
+                ) {
+                    viewModel.openDialog(StudioDialog.TIMELINE_RANGE)
+                }
+
+                TimelineTextPill(
+                    label = "∞",
+                    active = scene.infiniteExtend,
+                    testTag = "tl_infinite_toggle"
+                ) {
+                    viewModel.toggleInfiniteTimeline()
+                }
+
+                IconButton(onClick = { viewModel.firstFrame() }, modifier = Modifier.size(48.dp).testTag("tl_first")) {
+                    Icon(Icons.Default.SkipPrevious, contentDescription = "First Frame", tint = TextPrimary)
+                }
+                IconButton(onClick = { viewModel.prevKey() }, modifier = Modifier.size(48.dp).testTag("tl_prev_key")) {
+                    Icon(Icons.Default.FastRewind, contentDescription = "Prev Key", tint = TextPrimary)
+                }
+                IconButton(onClick = { viewModel.nextKey() }, modifier = Modifier.size(48.dp).testTag("tl_next_key")) {
+                    Icon(Icons.Default.FastForward, contentDescription = "Next Key", tint = TextPrimary)
+                }
+                IconButton(onClick = { viewModel.lastFrame() }, modifier = Modifier.size(48.dp).testTag("tl_last")) {
+                    Icon(Icons.Default.SkipNext, contentDescription = "Last Frame", tint = TextPrimary)
+                }
+                IconButton(onClick = { viewModel.toggleLoop() }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Default.Loop, contentDescription = "Loop", tint = if (state.isLooping) ProGold else TextSecondary)
+                }
+
+                TimelineTextPill("${state.playbackSpeed}x", active = state.playbackSpeed != 1f) {
+                    viewModel.cyclePlaybackSpeed()
+                }
+                TimelineTextPill("Onion", active = state.onionSkinEnabled) {
+                    viewModel.toggleOnionSkin()
+                }
+                TimelineTextPill("AutoKey", active = state.autoKeyframeEnabled) {
+                    viewModel.toggleAutoKeyframe()
+                }
+                TimelineTextPill("-", active = false, testTag = "tl_zoom_out") {
+                    viewModel.zoomTimelineBy(0.6f)
+                }
+                TimelineTextPill(
+                    label = if (state.timelineZoom <= 1.01f) "Fit" else "${state.timelineZoom.roundToInt()}x",
+                    active = state.timelineZoom > 1.01f,
+                    testTag = "tl_zoom_fit"
+                ) {
+                    viewModel.resetTimelineZoom()
+                }
+                TimelineTextPill("+", active = false, testTag = "tl_zoom_in") {
+                    viewModel.zoomTimelineBy(1.65f)
+                }
+                IconButton(onClick = { viewModel.addManualKeyframeAtCurrentFrame() }, modifier = Modifier.size(48.dp).testTag("tl_add_key")) {
+                    Icon(Icons.Default.Add, contentDescription = "Add Keyframe", tint = VectorCyan)
+                }
             }
         }
 
@@ -354,16 +365,22 @@ fun TimelinePanel(
                     val timelineScroll = rememberScrollState()
                     val isZoomed = state.timelineZoom > 1.01f
 
-                    LaunchedEffect(state.currentFrame, state.isPlaying, isZoomed, zoomedWidthDp) {
-                        if (isZoomed && timelineScroll.maxValue > 0) {
-                            val progress = ((state.currentFrame - startFrame).toFloat() / spanFrames.toFloat()).coerceIn(0f, 1f)
-                            val totalPx = with(density) { zoomedWidthDp.toPx() }
-                            val viewportPx = with(density) { viewportWidthDp.toPx() }
-                            val playX = progress * totalPx
-                            val targetScroll = (playX - viewportPx * 0.5f).roundToInt().coerceIn(0, timelineScroll.maxValue)
-                            if (state.isPlaying) {
-                                if (playX < timelineScroll.value || playX > timelineScroll.value + viewportPx) {
-                                    timelineScroll.scrollTo(targetScroll)
+                    val latestCurrentFrame by rememberUpdatedState(state.currentFrame)
+                    val latestStartFrame by rememberUpdatedState(startFrame)
+                    val latestSpanFrames by rememberUpdatedState(spanFrames)
+
+                    LaunchedEffect(isZoomed, state.isPlaying, zoomedWidthDp) {
+                        if (isZoomed && state.isPlaying) {
+                            snapshotFlow { latestCurrentFrame }.collect { frame ->
+                                if (timelineScroll.maxValue > 0) {
+                                    val progress = ((frame - latestStartFrame).toFloat() / latestSpanFrames.toFloat()).coerceIn(0f, 1f)
+                                    val totalPx = with(density) { zoomedWidthDp.toPx() }
+                                    val viewportPx = with(density) { viewportWidthDp.toPx() }
+                                    val playX = progress * totalPx
+                                    val targetScroll = (playX - viewportPx * 0.5f).roundToInt().coerceIn(0, timelineScroll.maxValue)
+                                    if (playX < timelineScroll.value || playX > timelineScroll.value + viewportPx) {
+                                        timelineScroll.scrollTo(targetScroll)
+                                    }
                                 }
                             }
                         }
@@ -408,36 +425,41 @@ fun TimelinePanel(
                                 drawRect(StudioPanelDark, topLeft = Offset.Zero, size = size)
 
                                 // Draw Start tick
-                                drawText(
-                                    textMeasurer = textMeasurer,
+                                val startMeasured = textMeasurer.measure(
                                     text = formatTickLabel(startFrame),
-                                    topLeft = Offset(3f, 5f),
                                     style = TextStyle(color = TextSecondary, fontSize = 9.sp, fontFamily = MonoFontFamily)
                                 )
+                                if (size.width > startMeasured.size.width + 6f) {
+                                    drawText(textLayoutResult = startMeasured, topLeft = Offset(3f, 5f))
+                                }
 
                                 var fTick = firstTick
                                 while (fTick <= endFrame) {
                                     val x = ((fTick - startFrame) / spanFrames.toFloat()) * size.width
                                     drawLine(StudioBorderSubtle, Offset(x, size.height * 0.45f), Offset(x, size.height), strokeWidth = 1f)
-                                    if (x > 34.dp.toPx() && x < size.width - 36.dp.toPx()) {
-                                        drawText(
-                                            textMeasurer = textMeasurer,
+                                    if (x > 34.dp.toPx() && x < size.width - 42.dp.toPx()) {
+                                        val tickMeasured = textMeasurer.measure(
                                             text = formatTickLabel(fTick),
-                                            topLeft = Offset((x + 3f).coerceAtMost(size.width - 32f), 5f),
                                             style = TextStyle(color = TextSecondary, fontSize = 9.sp, fontFamily = MonoFontFamily)
                                         )
+                                        val tx = (x + 3f).coerceAtMost((size.width - tickMeasured.size.width - 2f).coerceAtLeast(0f))
+                                        if (tx + tickMeasured.size.width <= size.width) {
+                                            drawText(textLayoutResult = tickMeasured, topLeft = Offset(tx, 5f))
+                                        }
                                     }
                                     fTick += tickStep
                                 }
 
                                 // Draw End tick label on far right
                                 val endLabel = if (scene.infiniteExtend) "${formatTickLabel(endFrame)}+" else formatTickLabel(endFrame)
-                                drawText(
-                                    textMeasurer = textMeasurer,
+                                val endMeasured = textMeasurer.measure(
                                     text = endLabel,
-                                    topLeft = Offset((size.width - 38.dp.toPx()).coerceAtLeast(0f), 5f),
                                     style = TextStyle(color = ProGold, fontSize = 9.sp, fontFamily = MonoFontFamily)
                                 )
+                                val endTx = (size.width - endMeasured.size.width - 4f).coerceAtLeast(0f)
+                                if (endTx + endMeasured.size.width <= size.width) {
+                                    drawText(textLayoutResult = endMeasured, topLeft = Offset(endTx, 5f))
+                                }
 
                                 // Red Playhead Triangle
                                 val playX = (((state.currentFrame - startFrame) / spanFrames.toFloat()) * size.width)

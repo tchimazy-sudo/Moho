@@ -187,6 +187,7 @@ data class BoneItem(
 enum class BoneSwitchTarget(val label: String) {
     NONE("Morph Only"),
     ACTION("Action Switch"),
+    HEAD_TURN("Head Turn"),
     MOUTH_SYNC("Mouth Sync"),
     EYE("Eye Switch"),
     SWITCH_LAYER("Switch Layer")

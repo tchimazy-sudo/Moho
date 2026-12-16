@@ -45,6 +45,7 @@ data class EvaluatedScene(
     val bones: Map<String, EvaluatedBone>,
     val smartBoneProgress: Map<String, Float>,
     val smartBoneSwitchStates: Map<String, String> = emptyMap(),
+    val headTurnFactor: Float = 0f,
     val activeActionLabel: String? = null,
     val layerOffsets: Map<String, Pair<Float, Float>>,
     val layerOpacities: Map<String, Float>,
@@ -59,6 +60,7 @@ object SceneEvaluator {
         return when (sb.switchTarget) {
             BoneSwitchTarget.NONE -> emptyList()
             BoneSwitchTarget.ACTION -> listOf("Off") + scene.actions.map { it.name }.distinct()
+            BoneSwitchTarget.HEAD_TURN -> listOf("Left_90", "Left_45", "Center", "Right_45", "Right_90")
             BoneSwitchTarget.MOUTH_SYNC -> listOf("Auto") + Phoneme.entries.map { it.code }
             BoneSwitchTarget.EYE -> listOf("Open", "Half", "Blink", "Wide", "Wink_L", "Happy", "Angry")
             BoneSwitchTarget.SWITCH_LAYER -> {
@@ -95,7 +97,7 @@ object SceneEvaluator {
                 .filter { it.trackKind == TrackKind.BONE && it.targetId == bone.id && it.angleDeg != null }
                 .sortedBy { it.frame }
             val rawAngle = interpolateFloat(kfs, frame) { it.angleDeg } ?: bone.angleDeg
-            val clamped = if (bone.constraintEnabled) rawAngle.coerceIn(bone.minAngleDeg, bone.maxAngleDeg) else rawAngle
+            val clamped = if (bone.constraintEnabled) rawAngle.coerceIn(minOf(bone.minAngleDeg, bone.maxAngleDeg), maxOf(bone.minAngleDeg, bone.maxAngleDeg)) else rawAngle
             resolveSwitchStateValue(sb, clamped, scene)
                 .takeIf { !it.equals("Off", ignoreCase = true) && !it.equals("None", ignoreCase = true) }
         }
@@ -127,6 +129,12 @@ object SceneEvaluator {
                 }
             }
         }
+
+        val headTurnSb = scene.smartBones.firstOrNull { it.switchTarget == BoneSwitchTarget.HEAD_TURN }
+        val headTurnFactor = if (headTurnSb != null) {
+            val p = (sbProgress[headTurnSb.id] ?: 0.5f).coerceIn(0f, 1f)
+            ((p - 0.5f) * 2f).coerceIn(-1f, 1f)
+        } else 0f
 
         val mouthSwitchSb = scene.smartBones.firstOrNull { it.switchTarget == BoneSwitchTarget.MOUTH_SYNC }
         val eyeSwitchSb = scene.smartBones.firstOrNull { it.switchTarget == BoneSwitchTarget.EYE }
@@ -267,6 +275,7 @@ object SceneEvaluator {
             bones = evaluatedBones,
             smartBoneProgress = sbProgress,
             smartBoneSwitchStates = sbSwitchStates,
+            headTurnFactor = headTurnFactor,
             activeActionLabel = effectiveActionName,
             layerOffsets = layerOffsets,
             layerOpacities = layerOpacities,
@@ -340,15 +349,23 @@ object SceneEvaluator {
             }
 
             if (bone.constraintEnabled) {
-                angle = angle.coerceIn(bone.minAngleDeg, bone.maxAngleDeg)
+                val safeMin = minOf(bone.minAngleDeg, bone.maxAngleDeg)
+                val safeMax = maxOf(bone.minAngleDeg, bone.maxAngleDeg)
+                angle = angle.coerceIn(safeMin, safeMax)
             }
-            return angle
+            return if (angle.isFinite()) angle else bone.angleDeg
         }
 
+        val visiting = mutableSetOf<String>()
         fun resolve(bone: BoneItem): EvaluatedBone {
             result[bone.id]?.let { return it }
             val localAngle = getAnimatedLocalAngle(bone)
-            val parentEval = bone.parentId?.let { pid -> boneById[pid]?.let { resolve(it) } }
+            val parentEval = if (bone.parentId != null && bone.id !in visiting) {
+                visiting.add(bone.id)
+                val resolvedParent = boneById[bone.parentId]?.takeIf { it.id !in visiting }?.let { resolve(it) }
+                visiting.remove(bone.id)
+                resolvedParent
+            } else null
             val startX = parentEval?.worldEndX ?: bone.startX
             val startY = parentEval?.worldEndY ?: bone.startY
             val worldAngle = if (parentEval != null) {

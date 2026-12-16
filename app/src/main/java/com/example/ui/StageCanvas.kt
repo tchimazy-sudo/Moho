@@ -158,13 +158,13 @@ fun StageCanvas(
     val evaluated = remember(scene, state.currentFrame, activeActionName, state.physicsTick) {
         SceneEvaluator.evaluate(scene, state.currentFrame, activeActionName, state.physicsTick)
     }
-    val onionPrev = remember(scene, state.currentFrame, state.onionSkinEnabled) {
-        if (state.onionSkinEnabled && state.currentFrame > scene.startFrame) {
+    val onionPrev = remember(scene, state.currentFrame, state.onionSkinEnabled, state.isPlaying) {
+        if (state.onionSkinEnabled && !state.isPlaying && state.currentFrame > scene.startFrame) {
             SceneEvaluator.evaluate(scene, (state.currentFrame - 2).coerceAtLeast(scene.startFrame))
         } else null
     }
-    val onionNext = remember(scene, state.currentFrame, state.onionSkinEnabled) {
-        if (state.onionSkinEnabled && state.currentFrame < scene.totalFrames) {
+    val onionNext = remember(scene, state.currentFrame, state.onionSkinEnabled, state.isPlaying) {
+        if (state.onionSkinEnabled && !state.isPlaying && state.currentFrame < scene.totalFrames) {
             SceneEvaluator.evaluate(scene, (state.currentFrame + 2).coerceAtMost(scene.totalFrames))
         } else null
     }
@@ -238,10 +238,12 @@ fun StageCanvas(
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         fun toStage(pt: Offset): Offset {
-                            val sc = latestTotalScale
+                            val sc = latestTotalScale.coerceAtLeast(0.01f)
+                            val sx = (pt.x - latestStageOriginX) / sc
+                            val sy = (pt.y - latestStageOriginY) / sc
                             return Offset(
-                                x = (pt.x - latestStageOriginX) / sc,
-                                y = (pt.y - latestStageOriginY) / sc
+                                x = if (sx.isFinite()) sx else 0f,
+                                y = if (sy.isFinite()) sy else 0f
                             )
                         }
 
@@ -267,7 +269,9 @@ fun StageCanvas(
                         when (tool) {
                             ToolType.DRAW, ToolType.SHAPES -> {
                                 draftPoints.clear()
-                                draftPoints.add(VectorPoint(currentStagePt.x, currentStagePt.y))
+                                if (currentStagePt.x.isFinite() && currentStagePt.y.isFinite()) {
+                                    draftPoints.add(VectorPoint(currentStagePt.x, currentStagePt.y))
+                                }
                             }
                             ToolType.TEXT -> {
                                 viewModel.requestTextPlacement(currentStagePt.x, currentStagePt.y)
@@ -282,6 +286,8 @@ fun StageCanvas(
                                 viewModel.pickColorNearPoint(currentStagePt.x, currentStagePt.y)
                             }
                             ToolType.ERASER -> {
+                                viewModel.beginGestureSnapshot()
+                                undoSnapshotTaken = true
                                 viewModel.eraseNearPoint(currentStagePt.x, currentStagePt.y)
                             }
                             ToolType.PIN_BONE -> {
@@ -590,16 +596,20 @@ fun StageCanvas(
                                         }
                                     }
                                     ToolType.DRAW -> {
-                                        val last = draftPoints.lastOrNull()
-                                        if (last == null || hypot(currentStagePt.x - last.x, currentStagePt.y - last.y) > 8f) {
-                                            draftPoints.add(VectorPoint(currentStagePt.x, currentStagePt.y))
+                                        if (currentStagePt.x.isFinite() && currentStagePt.y.isFinite()) {
+                                            val last = draftPoints.lastOrNull()
+                                            if (last == null || hypot(currentStagePt.x - last.x, currentStagePt.y - last.y) > 8f) {
+                                                draftPoints.add(VectorPoint(currentStagePt.x, currentStagePt.y))
+                                            }
                                         }
                                     }
                                     ToolType.SHAPES -> {
-                                        if (draftPoints.size <= 1) {
-                                            draftPoints.add(VectorPoint(currentStagePt.x, currentStagePt.y))
-                                        } else {
-                                            draftPoints[draftPoints.lastIndex] = VectorPoint(currentStagePt.x, currentStagePt.y)
+                                        if (currentStagePt.x.isFinite() && currentStagePt.y.isFinite()) {
+                                            if (draftPoints.size <= 1) {
+                                                draftPoints.add(VectorPoint(currentStagePt.x, currentStagePt.y))
+                                            } else {
+                                                draftPoints[draftPoints.lastIndex] = VectorPoint(currentStagePt.x, currentStagePt.y)
+                                            }
                                         }
                                     }
                                     ToolType.ERASER -> {
@@ -891,30 +901,34 @@ fun StageCanvas(
             }
 
             // 2. White 1920x1080 Stage with Shadow
-            val stageW = scene.stageWidth * totalScale
-            val stageH = scene.stageHeight * totalScale
+            val safeTotalScale = if (totalScale.isFinite() && totalScale > 0f) totalScale else 0.1f
+            val stageW = (scene.stageWidth * safeTotalScale).coerceAtLeast(1f)
+            val stageH = (scene.stageHeight * safeTotalScale).coerceAtLeast(1f)
+            val safeOriginX = if (stageOriginX.isFinite()) stageOriginX else 0f
+            val safeOriginY = if (stageOriginY.isFinite()) stageOriginY else 0f
             drawRect(
                 color = Color.Black.copy(alpha = 0.45f),
-                topLeft = Offset(stageOriginX + 6f, stageOriginY + 8f),
+                topLeft = Offset(safeOriginX + 6f, safeOriginY + 8f),
                 size = Size(stageW, stageH)
             )
             drawRect(
                 color = Color.White,
-                topLeft = Offset(stageOriginX, stageOriginY),
+                topLeft = Offset(safeOriginX, safeOriginY),
                 size = Size(stageW, stageH)
             )
 
             // 3. Stage Content clipped inside stage bounds
             withTransform({
-                clipRect(stageOriginX, stageOriginY, stageOriginX + stageW, stageOriginY + stageH)
-                translate(stageOriginX, stageOriginY)
-                scale(totalScale, totalScale, pivot = Offset.Zero)
+                clipRect(safeOriginX, safeOriginY, safeOriginX + stageW, safeOriginY + stageH)
+                translate(safeOriginX, safeOriginY)
+                scale(safeTotalScale, safeTotalScale, pivot = Offset.Zero)
                 // Apply 3D Camera transform
                 val cam = evaluated.camera
                 translate(scene.stageWidth / 2f, scene.stageHeight / 2f)
-                rotate(cam.rollDeg, pivot = Offset.Zero)
+                rotate(if (cam.rollDeg.isFinite()) cam.rollDeg else 0f, pivot = Offset.Zero)
                 val orbitScaleX = cos(Math.toRadians(cam.orbitYaw.toDouble())).toFloat().coerceAtLeast(0.35f)
-                scale(cam.zoom * orbitScaleX, cam.zoom, pivot = Offset.Zero)
+                val camZoom = if (cam.zoom.isFinite() && cam.zoom > 0.05f) cam.zoom else 1f
+                scale(camZoom * orbitScaleX, camZoom, pivot = Offset.Zero)
                 translate(-scene.stageWidth / 2f - cam.panX, -scene.stageHeight / 2f - cam.panY)
             }) {
                 // Stage grid guides if enabled
@@ -1012,10 +1026,11 @@ fun StageCanvas(
                     )
                 }
 
-                // Draft live stroke
-                if (draftPoints.size >= 2) {
+                // Draft live stroke (snapshot list avoids concurrent modification during pinch zoom)
+                val draftSnapshot = draftPoints.toList()
+                if (draftSnapshot.size >= 2) {
                     drawLiveDraftStroke(
-                        points = draftPoints,
+                        points = draftSnapshot,
                         shapeKind = if (state.activeTool == ToolType.SHAPES) state.selectedShapeKind else ShapeKind.FREEHAND,
                         strokeColor = Color(state.strokeColorHex),
                         fillColor = Color(state.fillColorHex),
@@ -1089,7 +1104,7 @@ fun StageCanvas(
             // Stage Frame Border
             drawRect(
                 color = ProGold.copy(alpha = 0.55f),
-                topLeft = Offset(stageOriginX, stageOriginY),
+                topLeft = Offset(safeOriginX, safeOriginY),
                 size = Size(stageW, stageH),
                 style = Stroke(width = 1.5f)
             )
@@ -1101,20 +1116,24 @@ fun StageCanvas(
             drawLine(StudioBorderSubtle, Offset(rulerPx, 0f), Offset(rulerPx, size.height), 1f)
 
             for (px in 0..1920 step 240) {
-                val sx = stageOriginX + px * totalScale
-                if (sx in rulerPx..size.width) {
+                val sx = safeOriginX + px * safeTotalScale
+                if (sx.isFinite() && sx >= rulerPx && sx <= size.width) {
                     drawLine(TextSecondary, Offset(sx, rulerPx - 8f), Offset(sx, rulerPx), 1f)
-                    drawText(
-                        textMeasurer = textMeasurer,
+                    val measured = textMeasurer.measure(
                         text = "$px",
-                        topLeft = Offset(sx + 2f, 4f),
                         style = TextStyle(color = TextSecondary, fontSize = 8.sp, fontFamily = MonoFontFamily)
                     )
+                    if (sx + 2f + measured.size.width <= size.width) {
+                        drawText(
+                            textLayoutResult = measured,
+                            topLeft = Offset(sx + 2f, 4f)
+                        )
+                    }
                 }
             }
             for (py in 0..1080 step 270) {
-                val sy = stageOriginY + py * totalScale
-                if (sy in rulerPx..size.height) {
+                val sy = safeOriginY + py * safeTotalScale
+                if (sy.isFinite() && sy >= rulerPx && sy <= size.height) {
                     drawLine(TextSecondary, Offset(rulerPx - 8f, sy), Offset(rulerPx, sy), 1f)
                 }
             }
@@ -1687,10 +1706,16 @@ private fun DrawScope.renderStageLayersAndGroups(
                     textMeasurer = textMeasurer,
                     asMaskGeometry = asMaskGeometry,
                     maskBounds = maskBounds,
-                    skipStaticEyes = hasVisibleEyeSwitch
+                    skipStaticEyes = hasVisibleEyeSwitch,
+                    headTurnFactor = evaluated.headTurnFactor
                 )
                 LayerType.IMAGE -> drawComposeImageLayer(layer, decodedImages[layer.id], scene, effectiveAlpha)
-                LayerType.SWITCH -> drawComposeSwitchLayer(layer, evaluated.activeSwitches[layer.id] ?: layer.activeSwitchOption, effectiveAlpha)
+                LayerType.SWITCH -> drawComposeSwitchLayer(
+                    layer = layer,
+                    activeOption = evaluated.activeSwitches[layer.id] ?: layer.activeSwitchOption,
+                    alpha = effectiveAlpha,
+                    headTurnFactor = evaluated.headTurnFactor
+                )
                 LayerType.PARTICLE -> {
                     evaluated.particlesByLayer[layer.id].orEmpty().forEach { p ->
                         val c = Color(p.colorHex).copy(alpha = (p.alpha * effectiveAlpha).coerceIn(0f, 1f))
@@ -1945,28 +1970,50 @@ private fun DrawScope.drawComposeVectorLayer(
     textMeasurer: TextMeasurer,
     asMaskGeometry: Boolean = false,
     maskBounds: Rect = Rect(-400f, -400f, 2320f, 1480f),
-    skipStaticEyes: Boolean = false
+    skipStaticEyes: Boolean = false,
+    headTurnFactor: Float = 0f
 ) {
-    val warpPt = drawVectorWarpResolver(layer, evaluatedBones, layerBoundBone)
+    val baseWarpPt = drawVectorWarpResolver(layer, evaluatedBones, layerBoundBone)
+    val clampedTurn = headTurnFactor.coerceIn(-1f, 1f)
+
+    fun headTurnStrokeResolver(stroke: VectorStroke): (VectorPoint) -> Offset {
+        if (abs(clampedTurn) < 0.01f) return baseWarpPt
+        val dxTurn = when (stroke.id) {
+            "st_eye_l", "st_eye_r", "st_cheek_l", "st_cheek_r" -> clampedTurn * 42f
+            "st_nose" -> clampedTurn * 54f
+            "st_hair" -> clampedTurn * 14f
+            "st_ear_l", "st_ear_r" -> -clampedTurn * 10f
+            else -> 0f
+        }
+        if (dxTurn == 0f) return baseWarpPt
+        return { pt ->
+            val p = baseWarpPt(pt)
+            Offset(p.x + dxTurn, p.y)
+        }
+    }
 
     fun drawStrokeNormal(stroke: VectorStroke, drawEditorHandles: Boolean) {
         if (stroke.points.isEmpty()) return
         if (skipStaticEyes && (stroke.id == "st_eye_l" || stroke.id == "st_eye_r")) return
+        if (stroke.id == "st_ear_l" && clampedTurn > 0.65f) return
+        if (stroke.id == "st_ear_r" && clampedTurn < -0.65f) return
+        val warpPt = headTurnStrokeResolver(stroke)
         val isStrokeSelected = selectAll || stroke.id == selectedStrokeId || stroke.id in selectedStrokeIds
 
         if (stroke.shapeKind == ShapeKind.TEXT) {
             val p = warpPt(stroke.points.first())
-            drawText(
-                textMeasurer = textMeasurer,
-                text = stroke.textContent.ifBlank { "Toonzity" },
-                topLeft = p,
-                style = TextStyle(
-                    color = Color(stroke.strokeColorHex).copy(alpha = alpha),
-                    fontSize = (stroke.strokeWidth * 6f).coerceIn(28f, 100f).sp
+            if (p.x.isFinite() && p.y.isFinite()) {
+                val measured = textMeasurer.measure(
+                    text = stroke.textContent.ifBlank { "Toonzity" },
+                    style = TextStyle(
+                        color = Color(stroke.strokeColorHex).copy(alpha = alpha),
+                        fontSize = (stroke.strokeWidth * 6f).coerceIn(28f, 100f).sp
+                    )
                 )
-            )
-            if (drawEditorHandles && isStrokeSelected) {
-                drawCircle(ProGoldBright, radius = 14f, center = p, style = Stroke(3f))
+                drawText(textLayoutResult = measured, topLeft = p)
+                if (drawEditorHandles && isStrokeSelected) {
+                    drawCircle(ProGoldBright, radius = 14f, center = p, style = Stroke(3f))
+                }
             }
             return
         }
@@ -2001,16 +2048,28 @@ private fun DrawScope.drawComposeVectorLayer(
         if (stroke.closed && stroke.booleanOp != BooleanOp.SUBTRACT) {
             val fillC1 = Color(stroke.fillColorHex).copy(alpha = alpha)
             val fillC2 = Color(stroke.fillSecondaryColorHex).copy(alpha = alpha)
-            when (stroke.fillStyle) {
-                FillStyle.SOLID -> drawPath(path = path, color = fillC1)
-                FillStyle.GRADIENT -> drawPath(
+            val bounds = path.getBounds()
+            val hasValidBounds = (bounds.width > 1f || bounds.height > 1f) &&
+                bounds.left.isFinite() && bounds.top.isFinite() &&
+                bounds.right.isFinite() && bounds.bottom.isFinite()
+            when {
+                stroke.fillStyle == FillStyle.GRADIENT && hasValidBounds -> drawPath(
                     path = path,
-                    brush = Brush.linearGradient(listOf(fillC1, fillC2))
+                    brush = Brush.linearGradient(
+                        colors = listOf(fillC1, fillC2),
+                        start = Offset(bounds.left, bounds.top),
+                        end = Offset(bounds.right, bounds.bottom)
+                    )
                 )
-                FillStyle.PATTERN -> drawPath(
+                stroke.fillStyle == FillStyle.PATTERN && hasValidBounds -> drawPath(
                     path = path,
-                    brush = Brush.radialGradient(listOf(fillC2, fillC1, fillC2))
+                    brush = Brush.radialGradient(
+                        colors = listOf(fillC2, fillC1, fillC2),
+                        center = bounds.center,
+                        radius = (maxOf(bounds.width, bounds.height) * 0.6f).coerceAtLeast(1f)
+                    )
                 )
+                else -> drawPath(path = path, color = fillC1)
             }
         }
 
@@ -2071,7 +2130,7 @@ private fun DrawScope.drawComposeVectorLayer(
 
     fun drawStrokeAsMask(stroke: VectorStroke) {
         if (stroke.points.size < 2 || stroke.shapeKind == ShapeKind.TEXT) return
-        val path = buildComposeStrokePath(stroke, warpPt)
+        val path = buildComposeStrokePath(stroke, baseWarpPt)
         drawPath(path = path, color = Color.Black)
     }
 
@@ -2115,7 +2174,7 @@ private fun DrawScope.drawComposeVectorLayer(
         val isStrokeSelected = selectAll || stroke.id == selectedStrokeId || stroke.id in selectedStrokeIds
         val maskColor = if (stroke.maskRole == StrokeMaskRole.MASK_SUBTRACT) PhysicsOrange else SmartBoneViolet
         if ((showGuides || showControlPoints || isStrokeSelected) && stroke.points.size >= 2) {
-            val path = buildComposeStrokePath(stroke, warpPt)
+            val path = buildComposeStrokePath(stroke, baseWarpPt)
             drawPath(
                 path = path,
                 color = if (isStrokeSelected) ProGoldBright else maskColor.copy(alpha = 0.88f),
@@ -2127,7 +2186,7 @@ private fun DrawScope.drawComposeVectorLayer(
         }
         if (showControlPoints || isStrokeSelected || stroke.points.any { it.boundBoneId != null }) {
             stroke.points.forEachIndexed { idx, pt ->
-                val wp = warpPt(pt)
+                val wp = baseWarpPt(pt)
                 val isPtSelected = selectAll ||
                     (stroke.id to idx) in selectedPoints ||
                     (stroke.id == selectedStrokeId && selectedPointIndex == idx)
@@ -2263,28 +2322,34 @@ private fun DrawScope.drawComposeImageLayer(
 private fun DrawScope.drawComposeSwitchLayer(
     layer: StudioLayer,
     activeOption: String,
-    alpha: Float
+    alpha: Float,
+    headTurnFactor: Float = 0f
 ) {
+    val hTurn = headTurnFactor.coerceIn(-1f, 1f)
     val outline = Color(0xFF0F172A).copy(alpha = alpha)
     if (layer.name.contains("eye", ignoreCase = true)) {
-        val leftCx = 925f
-        val rightCx = 1000f
+        val leftCx = 925f + hTurn * 42f
+        val rightCx = 1000f + hTurn * 42f
         val cy = 305f
         val scleraColor = Color.White.copy(alpha = alpha)
         val pupilColor = Color(0xFF0F172A).copy(alpha = alpha)
         val shineColor = Color.White.copy(alpha = alpha)
+        val xScale = (1f - abs(hTurn) * 0.24f).coerceIn(0.65f, 1f)
 
         fun drawOpenEye(cx: Float, rx: Float = 15f, ry: Float = 20f, pupilR: Float = 10f) {
-            drawOval(scleraColor, topLeft = Offset(cx - rx, cy - ry), size = Size(rx * 2f, ry * 2f))
-            drawOval(outline, topLeft = Offset(cx - rx, cy - ry), size = Size(rx * 2f, ry * 2f), style = Stroke(4f))
-            drawOval(pupilColor, topLeft = Offset(cx - pupilR, cy - pupilR * 1.1f), size = Size(pupilR * 2f, pupilR * 2.2f))
-            drawCircle(shineColor, radius = 3.8f, center = Offset(cx + 3.5f, cy - 5f))
+            val erx = rx * xScale
+            val ep = pupilR * xScale
+            drawOval(scleraColor, topLeft = Offset(cx - erx, cy - ry), size = Size(erx * 2f, ry * 2f))
+            drawOval(outline, topLeft = Offset(cx - erx, cy - ry), size = Size(erx * 2f, ry * 2f), style = Stroke(4f))
+            drawOval(pupilColor, topLeft = Offset(cx - ep, cy - pupilR * 1.1f), size = Size(ep * 2f, pupilR * 2.2f))
+            drawCircle(shineColor, radius = 3.6f, center = Offset(cx + 3f * xScale, cy - 5f))
         }
 
         fun drawClosedLid(cx: Float, curveDown: Boolean = true) {
+            val w = 16f * xScale
             val path = Path().apply {
-                moveTo(cx - 16f, cy + if (curveDown) -2f else 5f)
-                quadraticTo(cx, cy + if (curveDown) 14f else -13f, cx + 16f, cy + if (curveDown) -2f else 5f)
+                moveTo(cx - w, cy + if (curveDown) -2f else 5f)
+                quadraticTo(cx, cy + if (curveDown) 14f else -13f, cx + w, cy + if (curveDown) -2f else 5f)
             }
             drawPath(path, outline, style = Stroke(width = 6f, cap = StrokeCap.Round))
         }
@@ -2295,11 +2360,13 @@ private fun DrawScope.drawComposeSwitchLayer(
                 drawClosedLid(rightCx, curveDown = true)
             }
             activeOption.equals("Half", ignoreCase = true) -> {
+                val halfW = 15f * xScale
+                val pW = 8f * xScale
                 listOf(leftCx, rightCx).forEach { cx ->
-                    drawOval(scleraColor, topLeft = Offset(cx - 15f, cy - 12f), size = Size(30f, 24f))
-                    drawOval(pupilColor, topLeft = Offset(cx - 8f, cy - 4f), size = Size(16f, 16f))
-                    drawOval(outline, topLeft = Offset(cx - 15f, cy - 12f), size = Size(30f, 24f), style = Stroke(4f))
-                    drawLine(outline, Offset(cx - 17f, cy - 5f), Offset(cx + 17f, cy - 5f), strokeWidth = 5f, cap = StrokeCap.Round)
+                    drawOval(scleraColor, topLeft = Offset(cx - halfW, cy - 12f), size = Size(halfW * 2f, 24f))
+                    drawOval(pupilColor, topLeft = Offset(cx - pW, cy - 4f), size = Size(pW * 2f, 16f))
+                    drawOval(outline, topLeft = Offset(cx - halfW, cy - 12f), size = Size(halfW * 2f, 24f), style = Stroke(4f))
+                    drawLine(outline, Offset(cx - halfW - 2f, cy - 5f), Offset(cx + halfW + 2f, cy - 5f), strokeWidth = 5f, cap = StrokeCap.Round)
                 }
             }
             activeOption.equals("Wide", ignoreCase = true) -> {
@@ -2317,8 +2384,8 @@ private fun DrawScope.drawComposeSwitchLayer(
             activeOption.equals("Angry", ignoreCase = true) -> {
                 drawOpenEye(leftCx, rx = 14f, ry = 17f, pupilR = 9f)
                 drawOpenEye(rightCx, rx = 14f, ry = 17f, pupilR = 9f)
-                drawLine(outline, Offset(leftCx - 16f, cy - 23f), Offset(leftCx + 15f, cy - 12f), strokeWidth = 6f, cap = StrokeCap.Round)
-                drawLine(outline, Offset(rightCx - 15f, cy - 12f), Offset(rightCx + 16f, cy - 23f), strokeWidth = 6f, cap = StrokeCap.Round)
+                drawLine(outline, Offset(leftCx - 16f * xScale, cy - 23f), Offset(leftCx + 15f * xScale, cy - 12f), strokeWidth = 6f, cap = StrokeCap.Round)
+                drawLine(outline, Offset(rightCx - 15f * xScale, cy - 12f), Offset(rightCx + 16f * xScale, cy - 23f), strokeWidth = 6f, cap = StrokeCap.Round)
             }
             else -> {
                 // Default "Open"
@@ -2327,47 +2394,54 @@ private fun DrawScope.drawComposeSwitchLayer(
             }
         }
     } else if (layer.name.contains("mouth", ignoreCase = true)) {
-        val cx = 962f
+        val cx = 962f + hTurn * 44f
         val cy = 368f
+        val mScale = (1f - abs(hTurn) * 0.25f).coerceIn(0.65f, 1f)
         val fill = Color(0xFF991B1B).copy(alpha = alpha)
         val tongue = Color(0xFFFB7185).copy(alpha = alpha)
         val teeth = Color.White.copy(alpha = alpha)
         when (activeOption) {
             "A", "Mouth_A" -> {
-                drawOval(fill, topLeft = Offset(cx - 28f, cy - 12f), size = Size(56f, 34f))
-                drawOval(tongue, topLeft = Offset(cx - 14f, cy + 4f), size = Size(28f, 14f))
-                drawOval(outline, topLeft = Offset(cx - 28f, cy - 12f), size = Size(56f, 34f), style = Stroke(5f))
+                val mw = 28f * mScale
+                drawOval(fill, topLeft = Offset(cx - mw, cy - 12f), size = Size(mw * 2f, 34f))
+                drawOval(tongue, topLeft = Offset(cx - 14f * mScale, cy + 4f), size = Size(28f * mScale, 14f))
+                drawOval(outline, topLeft = Offset(cx - mw, cy - 12f), size = Size(mw * 2f, 34f), style = Stroke(5f))
             }
             "I" -> {
-                drawRoundRect(teeth, topLeft = Offset(cx - 28f, cy - 10f), size = Size(56f, 20f), cornerRadius = CornerRadius(10f, 10f))
-                drawRoundRect(outline, topLeft = Offset(cx - 28f, cy - 10f), size = Size(56f, 20f), cornerRadius = CornerRadius(10f, 10f), style = Stroke(5f))
+                val mw = 28f * mScale
+                drawRoundRect(teeth, topLeft = Offset(cx - mw, cy - 10f), size = Size(mw * 2f, 20f), cornerRadius = CornerRadius(10f, 10f))
+                drawRoundRect(outline, topLeft = Offset(cx - mw, cy - 10f), size = Size(mw * 2f, 20f), cornerRadius = CornerRadius(10f, 10f), style = Stroke(5f))
             }
             "O", "Mouth_O" -> {
-                drawOval(fill, topLeft = Offset(cx - 18f, cy - 16f), size = Size(36f, 34f))
-                drawOval(outline, topLeft = Offset(cx - 18f, cy - 16f), size = Size(36f, 34f), style = Stroke(5f))
+                val mw = 18f * mScale
+                drawOval(fill, topLeft = Offset(cx - mw, cy - 16f), size = Size(mw * 2f, 34f))
+                drawOval(outline, topLeft = Offset(cx - mw, cy - 16f), size = Size(mw * 2f, 34f), style = Stroke(5f))
             }
             "U", "W" -> {
-                drawOval(fill, topLeft = Offset(cx - 12f, cy - 11f), size = Size(24f, 24f))
-                drawOval(outline, topLeft = Offset(cx - 12f, cy - 11f), size = Size(24f, 24f), style = Stroke(5f))
+                val mw = 12f * mScale
+                drawOval(fill, topLeft = Offset(cx - mw, cy - 11f), size = Size(mw * 2f, 24f))
+                drawOval(outline, topLeft = Offset(cx - mw, cy - 11f), size = Size(mw * 2f, 24f), style = Stroke(5f))
             }
             "E", "L" -> {
-                drawRoundRect(fill, topLeft = Offset(cx - 30f, cy - 9f), size = Size(60f, 20f), cornerRadius = CornerRadius(8f, 8f))
-                drawLine(teeth, Offset(cx - 22f, cy - 4f), Offset(cx + 22f, cy - 4f), strokeWidth = 5f, cap = StrokeCap.Round)
-                drawRoundRect(outline, topLeft = Offset(cx - 30f, cy - 9f), size = Size(60f, 20f), cornerRadius = CornerRadius(8f, 8f), style = Stroke(5f))
+                val mw = 30f * mScale
+                drawRoundRect(fill, topLeft = Offset(cx - mw, cy - 9f), size = Size(mw * 2f, 20f), cornerRadius = CornerRadius(8f, 8f))
+                drawLine(teeth, Offset(cx - 22f * mScale, cy - 4f), Offset(cx + 22f * mScale, cy - 4f), strokeWidth = 5f, cap = StrokeCap.Round)
+                drawRoundRect(outline, topLeft = Offset(cx - mw, cy - 9f), size = Size(mw * 2f, 20f), cornerRadius = CornerRadius(8f, 8f), style = Stroke(5f))
             }
             "F" -> {
-                drawRoundRect(teeth, topLeft = Offset(cx - 22f, cy - 8f), size = Size(44f, 11f), cornerRadius = CornerRadius(4f, 4f))
-                drawLine(outline, Offset(cx - 26f, cy + 5f), Offset(cx + 26f, cy + 5f), strokeWidth = 5f, cap = StrokeCap.Round)
-                drawRoundRect(outline, topLeft = Offset(cx - 22f, cy - 8f), size = Size(44f, 11f), cornerRadius = CornerRadius(4f, 4f), style = Stroke(4f))
+                val mw = 22f * mScale
+                drawRoundRect(teeth, topLeft = Offset(cx - mw, cy - 8f), size = Size(mw * 2f, 11f), cornerRadius = CornerRadius(4f, 4f))
+                drawLine(outline, Offset(cx - 26f * mScale, cy + 5f), Offset(cx + 26f * mScale, cy + 5f), strokeWidth = 5f, cap = StrokeCap.Round)
+                drawRoundRect(outline, topLeft = Offset(cx - mw, cy - 8f), size = Size(mw * 2f, 11f), cornerRadius = CornerRadius(4f, 4f), style = Stroke(4f))
             }
             "M" -> {
-                drawLine(outline, Offset(cx - 26f, cy), Offset(cx + 26f, cy), strokeWidth = 7f, cap = StrokeCap.Round)
+                drawLine(outline, Offset(cx - 26f * mScale, cy), Offset(cx + 26f * mScale, cy), strokeWidth = 7f, cap = StrokeCap.Round)
             }
             else -> {
                 // Rest
                 val restPath = Path().apply {
-                    moveTo(cx - 24f, cy - 2f)
-                    quadraticTo(cx, cy + 6f, cx + 24f, cy - 2f)
+                    moveTo(cx - 24f * mScale, cy - 2f)
+                    quadraticTo(cx, cy + 6f, cx + 24f * mScale, cy - 2f)
                 }
                 drawPath(restPath, outline, style = Stroke(width = 6f, cap = StrokeCap.Round))
             }
@@ -2391,25 +2465,39 @@ private fun DrawScope.drawLiveDraftStroke(
     fillColor: Color,
     strokeWidth: Float
 ) {
+    val safePoints = points.filter { it.x.isFinite() && it.y.isFinite() }
+    if (safePoints.size < 2) return
     val path = Path()
     when (shapeKind) {
         ShapeKind.RECT -> {
-            val p0 = points.first(); val p1 = points.last()
+            val p0 = safePoints.first(); val p1 = safePoints.last()
             path.addRect(Rect(minOf(p0.x, p1.x), minOf(p0.y, p1.y), maxOf(p0.x, p1.x), maxOf(p0.y, p1.y)))
         }
         ShapeKind.ELLIPSE -> {
-            val p0 = points.first(); val p1 = points.last()
+            val p0 = safePoints.first(); val p1 = safePoints.last()
             path.addOval(Rect(minOf(p0.x, p1.x), minOf(p0.y, p1.y), maxOf(p0.x, p1.x), maxOf(p0.y, p1.y)))
         }
+        ShapeKind.STAR -> {
+            val c = safePoints.first(); val edge = safePoints.last()
+            val r = hypot(edge.x - c.x, edge.y - c.y).coerceAtLeast(24f)
+            for (i in 0 until 10) {
+                val rad = if (i % 2 == 0) r else r * 0.45f
+                val ang = Math.toRadians(i * 36.0 - 90.0)
+                val px = c.x + (cos(ang) * rad).toFloat()
+                val py = c.y + (sin(ang) * rad).toFloat()
+                if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+            }
+            path.close()
+        }
         else -> {
-            path.moveTo(points.first().x, points.first().y)
-            points.drop(1).forEach { path.lineTo(it.x, it.y) }
+            path.moveTo(safePoints.first().x, safePoints.first().y)
+            safePoints.drop(1).forEach { path.lineTo(it.x, it.y) }
         }
     }
     if (shapeKind != ShapeKind.FREEHAND && shapeKind != ShapeKind.LINE) {
         drawPath(path, fillColor.copy(alpha = 0.45f))
     }
-    drawPath(path, strokeColor, style = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    drawPath(path, strokeColor, style = Stroke(width = strokeWidth.coerceIn(1f, 80f), cap = StrokeCap.Round, join = StrokeJoin.Round))
 }
 
 private fun DrawScope.drawSmartWarpGrid(offsets: List<MeshVertexOffset>) {
@@ -2453,7 +2541,8 @@ private fun DrawScope.drawMohoBone(
     val end = Offset(eb.worldEndX, eb.worldEndY)
     val switchAccent = when (switchSmartBone?.switchTarget) {
         BoneSwitchTarget.ACTION -> ProGold
-        BoneSwitchTarget.MOUTH_SYNC -> VectorCyan
+        BoneSwitchTarget.HEAD_TURN -> VectorCyan
+        BoneSwitchTarget.MOUTH_SYNC -> Color(0xFFF472B6)
         BoneSwitchTarget.EYE -> CameraEmerald
         BoneSwitchTarget.SWITCH_LAYER -> SmartBoneViolet
         else -> null
@@ -2564,30 +2653,32 @@ private fun DrawScope.drawMohoBone(
         )
         val badgeLeft = start.x - 20f
         val badgeTop = start.y - eb.bone.length * 0.55f - measured.size.height
-        val padX = 12f
-        val padY = 6f
-        val badgeRect = Rect(
-            badgeLeft - padX,
-            badgeTop - padY,
-            badgeLeft + measured.size.width + padX,
-            badgeTop + measured.size.height + padY
-        )
-        drawRoundRect(
-            color = Color(0xFF141416).copy(alpha = 0.88f),
-            topLeft = badgeRect.topLeft,
-            size = badgeRect.size,
-            cornerRadius = CornerRadius(10f, 10f)
-        )
-        drawRoundRect(
-            color = switchAccent ?: SmartBoneViolet,
-            topLeft = badgeRect.topLeft,
-            size = badgeRect.size,
-            cornerRadius = CornerRadius(10f, 10f),
-            style = Stroke(2.5f)
-        )
-        drawText(
-            textLayoutResult = measured,
-            topLeft = Offset(badgeLeft, badgeTop)
-        )
+        if (badgeLeft.isFinite() && badgeTop.isFinite()) {
+            val padX = 12f
+            val padY = 6f
+            val badgeRect = Rect(
+                badgeLeft - padX,
+                badgeTop - padY,
+                badgeLeft + measured.size.width + padX,
+                badgeTop + measured.size.height + padY
+            )
+            drawRoundRect(
+                color = Color(0xFF141416).copy(alpha = 0.88f),
+                topLeft = badgeRect.topLeft,
+                size = badgeRect.size,
+                cornerRadius = CornerRadius(10f, 10f)
+            )
+            drawRoundRect(
+                color = switchAccent ?: SmartBoneViolet,
+                topLeft = badgeRect.topLeft,
+                size = badgeRect.size,
+                cornerRadius = CornerRadius(10f, 10f),
+                style = Stroke(2.5f)
+            )
+            drawText(
+                textLayoutResult = measured,
+                topLeft = Offset(badgeLeft, badgeTop)
+            )
+        }
     }
 }

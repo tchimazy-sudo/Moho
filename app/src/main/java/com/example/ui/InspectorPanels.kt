@@ -62,6 +62,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -105,6 +106,7 @@ import com.example.ui.theme.StudioPanelSurface
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VectorCyan
+import com.example.viewmodel.ColorPickerTarget
 import com.example.viewmodel.StudioDialog
 import com.example.viewmodel.StudioUiState
 import com.example.viewmodel.StudioViewModel
@@ -839,9 +841,10 @@ private fun BonesTabContent(
         }
 
         val hasActionSw = state.scene.smartBones.any { it.switchTarget == BoneSwitchTarget.ACTION }
+        val hasHeadTurnSw = state.scene.smartBones.any { it.switchTarget == BoneSwitchTarget.HEAD_TURN }
         val hasMouthSw = state.scene.smartBones.any { it.switchTarget == BoneSwitchTarget.MOUTH_SYNC }
         val hasEyeSw = state.scene.smartBones.any { it.switchTarget == BoneSwitchTarget.EYE }
-        if (!hasActionSw || !hasMouthSw || !hasEyeSw) {
+        if (!hasActionSw || !hasHeadTurnSw || !hasMouthSw || !hasEyeSw) {
             OutlinedButton(
                 onClick = { viewModel.setupCharacterBoneSwitches() },
                 modifier = Modifier
@@ -849,8 +852,17 @@ private fun BonesTabContent(
                     .heightIn(min = 48.dp)
                     .testTag("setup_bone_switches_btn")
             ) {
-                Text("Setup Action / Mouth / Eye Bone Switches", fontSize = 13.sp, color = ProGoldBright)
+                Text("Setup Action / Head / Mouth / Eye Switches", fontSize = 13.sp, color = ProGoldBright)
             }
+        }
+        OutlinedButton(
+            onClick = { viewModel.remakeHeroRig() },
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("remake_hero_rig_btn")
+        ) {
+            Text("Remake Hero Rig (With Head Turn)", fontSize = 13.sp, color = VectorCyan)
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -999,11 +1011,14 @@ private fun BonesTabContent(
                     Text("Knee 0-140°", fontSize = 13.sp, color = CameraEmerald)
                 }
             }
+            val safeMin = minOf(selectedBone.minAngleDeg, selectedBone.maxAngleDeg)
+            val safeMax = maxOf(selectedBone.minAngleDeg, selectedBone.maxAngleDeg).coerceAtLeast(safeMin + 1f)
+            val sliderVal = if (selectedBone.constraintEnabled) selectedBone.angleDeg.coerceIn(safeMin, safeMax) else selectedBone.angleDeg.coerceIn(-180f, 180f)
             Text("Angle Control: ${selectedBone.angleDeg.toInt()}°", fontSize = 14.sp, color = TextPrimary)
             Slider(
-                value = selectedBone.angleDeg,
+                value = sliderVal,
                 onValueChange = { viewModel.rotateBone(selectedBone.id, it) },
-                valueRange = if (selectedBone.constraintEnabled) selectedBone.minAngleDeg..selectedBone.maxAngleDeg else -180f..180f,
+                valueRange = if (selectedBone.constraintEnabled) safeMin..safeMax else -180f..180f,
                 colors = SliderDefaults.colors(thumbColor = BoneRuby, activeTrackColor = BoneRuby)
             )
             Text("Min Angle: ${selectedBone.minAngleDeg.toInt()}°", fontSize = 13.sp, color = TextSecondary)
@@ -1031,7 +1046,8 @@ private fun BonesTabContent(
             val activeState = if (isSwitch) SceneEvaluator.resolveSwitchStateValue(sb, currentAngle, state.scene) else ""
             val accent = when (sb.switchTarget) {
                 BoneSwitchTarget.ACTION -> ProGold
-                BoneSwitchTarget.MOUTH_SYNC -> VectorCyan
+                BoneSwitchTarget.HEAD_TURN -> VectorCyan
+                BoneSwitchTarget.MOUTH_SYNC -> Color(0xFFF472B6)
                 BoneSwitchTarget.EYE -> CameraEmerald
                 BoneSwitchTarget.SWITCH_LAYER -> SmartBoneViolet
                 BoneSwitchTarget.NONE -> SmartBoneViolet
@@ -1119,12 +1135,74 @@ private fun StylesAndProTabContent(
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // Vector Drawing Pro
         Text("Vector Drawing Pro", style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp), color = VectorCyan)
-        val swatches = listOf(0xFF0F172A, 0xFF38BDF8, 0xFFE5B84B, 0xFFEF4444, 0xFF10B981, 0xFFA855F7, 0xFFF97316, 0xFFFFFFFF)
-        Text("Fill Color", fontSize = 13.sp, color = TextSecondary)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = { viewModel.openColorPicker(ColorPickerTarget.FILL) },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("styles_fill_color_chip"),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Box(
+                    Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(Color(state.fillColorHex))
+                        .border(1.5.dp, ProGoldBright, CircleShape)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Fill", fontSize = 12.sp, color = TextPrimary, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = { viewModel.openColorPicker(ColorPickerTarget.STROKE) },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("styles_stroke_color_chip"),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Box(
+                    Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(Color(state.strokeColorHex))
+                        .border(1.5.dp, VectorCyan, CircleShape)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Stroke", fontSize = 12.sp, color = TextPrimary, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = { viewModel.openColorPicker(ColorPickerTarget.FILL_SECONDARY) },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("styles_grad2_color_chip"),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Box(
+                    Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(Color(state.fillSecondaryColorHex))
+                        .border(1.5.dp, SmartBoneViolet, CircleShape)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Grad 2", fontSize = 12.sp, color = TextPrimary, maxLines = 1)
+            }
+        }
+        Button(
+            onClick = { viewModel.openColorPicker(ColorPickerTarget.FILL) },
+            colors = ButtonDefaults.buttonColors(containerColor = ProGold, contentColor = StudioObsidian),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("styles_open_color_picker_btn")
+        ) {
+            Text("Full Color Picker (HSV / RGB / Hex)", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        }
+        val swatches = (state.recentColors + listOf(
+            0xFF0F172A, 0xFF334155, 0xFF64748B, 0xFFCBD5E1, 0xFFFFFFFF,
+            0xFF7F1D1D, 0xFFEF4444, 0xFFFB7185, 0xFFF472B6, 0xFFC026D3,
+            0xFF7C2D12, 0xFFF97316, 0xFFF59E0B, 0xFFE5B84B, 0xFFFDE047,
+            0xFF14532D, 0xFF10B981, 0xFF34D399, 0xFF14B8A6, 0xFF06B6D4,
+            0xFF0C4A6E, 0xFF38BDF8, 0xFF3B82F6, 0xFF6366F1, 0xFFA855F7,
+            0xFFFDBA74, 0xFFF9C5A2, 0xFFD97706, 0xFF92400E, 0xFF451A03
+        )).distinct()
+        Text("Quick & Recent Swatches", fontSize = 13.sp, color = TextSecondary)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
             swatches.forEach { hex ->
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .size(36.dp)
                         .clip(CircleShape)
                         .background(Color(hex))
@@ -1382,9 +1460,35 @@ private fun ActionsAndAudioTabContent(
             }
         }
 
-        // Offline Lip Sync (Papagayo) & Mouth/Eye Bone Switches
+        // Offline Lip Sync (Papagayo) & Head/Mouth/Eye Bone Switches
         HorizontalDivider(color = StudioBorderSubtle)
-        Text("Lip Sync & Mouth/Eye Bone Switches", style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp), color = VectorCyan)
+        Text("Head Turn, Lip Sync & Eye Switches", style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp), color = VectorCyan)
+        val headTurnSwitchSb = state.scene.smartBones.firstOrNull { it.switchTarget == BoneSwitchTarget.HEAD_TURN }
+        if (headTurnSwitchSb != null) {
+            val hAngle = state.scene.bones.firstOrNull { it.id == headTurnSwitchSb.boneId }?.angleDeg ?: headTurnSwitchSb.minAngleDeg
+            val activeHeadTurnSw = SceneEvaluator.resolveSwitchStateValue(headTurnSwitchSb, hAngle, state.scene)
+            val headTurnStates = SceneEvaluator.resolveSwitchStates(headTurnSwitchSb, state.scene)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Head Turn Bone: $activeHeadTurnSw", fontSize = 13.sp, color = VectorCyan)
+                OutlinedButton(
+                    onClick = {
+                        viewModel.selectBone(headTurnSwitchSb.boneId)
+                        viewModel.setInspectorTab(InspectorTab.BONES)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("focus_head_turn_switch_bone_btn")
+                ) { Text("Bone", fontSize = 12.sp, color = VectorCyan) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                headTurnStates.forEachIndexed { idx, stName ->
+                    FilterChip(
+                        selected = activeHeadTurnSw == stName,
+                        onClick = { viewModel.selectSmartBoneSwitchState(headTurnSwitchSb.id, idx) },
+                        label = { Text(stName, fontSize = 12.sp) },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("head_turn_switch_chip_$stName")
+                    )
+                }
+            }
+        }
         val mouthSwitchSb = state.scene.smartBones.firstOrNull { it.switchTarget == BoneSwitchTarget.MOUTH_SYNC }
         if (mouthSwitchSb != null) {
             val mAngle = state.scene.bones.firstOrNull { it.id == mouthSwitchSb.boneId }?.angleDeg ?: mouthSwitchSb.minAngleDeg
